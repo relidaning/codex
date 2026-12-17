@@ -45,21 +45,28 @@ impl App {
         tui: &mut tui::Tui,
         backends: &mut super::backend_sessions::BackendSessions,
     ) -> Result<AppRunControl> {
+        let project_cwd = self.project_explorer.picker_cwd.take();
         let displayed_owner = self.selected_backend_id();
         let displayed_session = backends.registered_slot(displayed_owner);
-        let sessions = backends.picker_views();
+        let mut sessions = backends.picker_views();
+        if project_cwd.is_some() {
+            sessions.retain(|session| !session.uses_remote_workspace());
+        }
         let Some(first) = sessions.first() else {
             self.add_session_picker_error("No session backends are available.".into());
             self.chat_widget.maybe_send_next_queued_input();
             return Ok(AppRunControl::Continue);
         };
-        let (picker_owner, current_thread_id) = if backends.is_listening(displayed_owner) {
+        let (picker_owner, current_thread_id) = if sessions
+            .iter()
+            .any(|session| session.backend_id() == displayed_owner)
+        {
             (
                 displayed_owner,
                 self.root_thread_id().or(self.current_displayed_thread_id()),
             )
         } else {
-            // The disconnected thread does not belong to the fallback backend.
+            // The displayed thread does not belong to any of the picker's backends.
             (first.backend_id(), None)
         };
         // Remove queued refreshes before aborting the active one, so cancellation
@@ -81,7 +88,9 @@ impl App {
                 tui,
                 &self.config,
                 &self.local_settings,
-                self.backend_preference_context.local_cwd.as_deref(),
+                project_cwd
+                    .as_deref()
+                    .or(self.backend_preference_context.local_cwd.as_deref()),
                 crate::resume_picker::ResumePickerAppServers::new(sessions, picker_owner),
                 current_thread_id,
             )

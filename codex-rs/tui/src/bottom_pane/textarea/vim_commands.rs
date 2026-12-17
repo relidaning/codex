@@ -245,6 +245,34 @@ impl TextArea {
         self.vim_commands.changed = true;
     }
 
+    pub(crate) fn retract_vim_escape_j(&mut self, position: usize) {
+        self.replace_range(position..position + 1, "");
+        let edits = &mut self.vim_commands.pending_change;
+        if let Some(VimEdit::Text(text)) = edits.last_mut()
+            && text.ends_with('j')
+        {
+            text.pop();
+            if text.is_empty() {
+                edits.pop();
+            }
+        }
+        if let [
+            VimEdit::Editor(VimEditorEdit {
+                action:
+                    VimAction::Insert(
+                        VimInsertPosition::Cursor
+                        | VimInsertPosition::AfterCursor
+                        | VimInsertPosition::LineStart
+                        | VimInsertPosition::LineEnd,
+                    ),
+                ..
+            }),
+        ] = edits.as_slice()
+        {
+            self.vim_commands.changed = false;
+        }
+    }
+
     pub(super) fn apply_vim_insert_action(&mut self, action: VimAction) -> bool {
         if matches!(action, VimAction::Yank(_)) && self.kill_buffer.is_empty() {
             return false;

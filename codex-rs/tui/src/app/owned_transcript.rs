@@ -352,7 +352,8 @@ impl App {
                     .get(self.thread_views.current().task_root),
             );
         }
-        let viewport: Rect = screen_size.into();
+        let screen: Rect = screen_size.into();
+        let (explorer, viewport) = self.project_explorer.split(screen);
         let workspace = &mut self.agents_overview.workspace;
         let fraction = workspace.motion.advance(
             workspace.is_open(),
@@ -876,6 +877,10 @@ impl App {
                         highlight_center,
                     );
                 }
+            }
+            if let Some(area) = explorer {
+                self.project_explorer.render(area, frame.buffer);
+                frame.cursor_position = None;
             }
             self.paint_centered_dialog(frame);
             if virtual_pet
@@ -1560,6 +1565,51 @@ impl App {
                 return Ok(false);
             }
         }
+        // An empty draft gives transcript motions focus. With text in the draft, moving
+        // up from its first visual line also enters the transcript.
+        let vim_normal_composer = self.chat_widget.no_modal_or_popup_active()
+            && !self.chat_widget.is_read_only_view()
+            && self
+                .chat_widget
+                .keymap_contexts()
+                .contains(KeymapContext::VimNormal);
+        let leave_top_of_draft = matches!(event, TuiEvent::Key(key)
+            if key.kind != KeyEventKind::Release
+                && key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Char('k') | KeyCode::Up))
+            && self.chat_widget.composer_cursor_on_first_line();
+        let start_vim_selection = vim_normal_composer
+            && !self.backtrack.overlay_preview_active
+            && !self.transcript_view.has_active_interaction()
+            && (leave_top_of_draft
+                || (self.chat_widget.composer_is_empty()
+                    && matches!(event, TuiEvent::Key(key)
+                    if key.kind != KeyEventKind::Release
+                        && matches!(
+                            crate::key_hint::normalize_key_parts(key.code, key.modifiers),
+                            (
+                                KeyCode::Char('h' | 'j' | 'k' | 'l' | 'w' | 'b' | 'e' | '0' | '$' | 'g' | 'v'),
+                                KeyModifiers::NONE
+                            )
+                                | (KeyCode::Char('g' | 'v'), KeyModifiers::SHIFT)
+                        ))));
+        let vim = &self.keymap.vim_normal;
+        if vim_normal_composer
+            && self.transcript_view.is_select_mode()
+            && !self.transcript_view.is_search_editing()
+            && matches!(event, TuiEvent::Key(key) if [
+                &vim.enter_insert, &vim.append_after_cursor, &vim.append_line_end,
+                &vim.insert_line_start, &vim.open_line_below, &vim.open_line_above,
+                &vim.enter_replace_mode, &vim.substitute_char, &vim.substitute_line,
+                &vim.change_to_line_end, &vim.start_change_operator,
+            ].iter().any(|binding| binding.is_pressed(*key)))
+        {
+            self.end_transcript_selection();
+            self.transcript_view.end_select_mode();
+            self.transcript_view.jump_to_latest();
+            tui.frame_requester().schedule_frame();
+            return Ok(false);
+        }
         // Raw pastes can arrive as thousands of Char/Enter/Tab events. Honor the composer's
         // paste batching instead of rendering the entire screen before each buffered key.
         // Keys owned by the transcript and non-text keys still need fresh geometry immediately.
@@ -1603,6 +1653,9 @@ impl App {
             self.begin_transcript_selection();
             tui.frame_requester().schedule_frame();
             return Ok(true);
+        }
+        if start_vim_selection {
+            self.begin_transcript_selection();
         }
         // Read-only Escape belongs to session navigation, even when the transcript is scrolled.
         // Search and selection still consume Escape first to dismiss their interaction.

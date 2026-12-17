@@ -445,6 +445,7 @@ impl App {
         mut startup_draft: StartupDraftPump,
         managed_worktree: Option<crate::ManagedTuiWorktree>,
         daemon_cli_executable: Option<AbsolutePathBuf>,
+        project_launch_options: Vec<std::ffi::OsString>,
     ) -> Result<AppExitInfo> {
         async fn shutdown_startup_sessions(sessions: impl IntoIterator<Item = AppServerSession>) {
             let shutdowns = sessions.into_iter().map(AppServerSession::shutdown);
@@ -1438,6 +1439,7 @@ See the Codex keymap documentation for supported actions and examples."
                 None
             },
             pending_open_resume_picker: false,
+            project_explorer: project_explorer::ProjectExplorer::new(project_launch_options),
             pending_working_directory_change: None,
             pending_start_managed_worktree: None,
             pending_managed_worktree_creation: false,
@@ -1784,6 +1786,10 @@ See the Codex keymap documentation for supported actions and examples."
                         Err(err) if app.recover_transport_error(&err) => {}
                         Err(err) => break Err(err),
                     }
+                    continue;
+                }
+                if let Some(path) = app.project_explorer.pending_project.take() {
+                    Box::pin(app.enter_project(tui, &path)).await;
                     continue;
                 }
                 if let Some(pending) = app.pending_working_directory_change.take() {

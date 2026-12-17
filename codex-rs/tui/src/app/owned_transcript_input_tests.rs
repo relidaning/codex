@@ -21,6 +21,98 @@ use crossterm::event::MouseEvent;
 use crossterm::event::MouseEventKind;
 use pretty_assertions::assert_eq;
 
+#[tokio::test]
+async fn empty_vim_normal_prompt_routes_motions_to_transcript() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    app.transcript_cells = vec![Arc::new(PlainHistoryCell::new(vec![
+        "first transcript line".into(),
+        "second transcript line".into(),
+    ]))];
+    app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 12))?;
+
+    for key in ['k', 'v', 'l'] {
+        app.handle_tui_event(
+            &mut tui,
+            &mut app_server,
+            TuiEvent::Key(KeyCode::Char(key).into()),
+        )
+        .await?;
+    }
+    assert!(app.transcript_view.is_select_mode());
+    let selected = app
+        .selected_transcript_text()
+        .expect("selected transcript text");
+    assert!(
+        "first transcript line".contains(&selected),
+        "selected {selected:?}"
+    );
+    app.handle_tui_event(
+        &mut tui,
+        &mut app_server,
+        TuiEvent::Key(KeyCode::Char('y').into()),
+    )
+    .await?;
+    assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), selected);
+
+    for key in [
+        KeyCode::Char('i'),
+        KeyCode::Char('k'),
+        KeyCode::Esc,
+        KeyCode::Char('h'),
+    ] {
+        app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(key.into()))
+            .await?;
+    }
+    assert!(!app.transcript_view.is_select_mode());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "k");
+    app.handle_tui_event(
+        &mut tui,
+        &mut app_server,
+        TuiEvent::Key(KeyCode::Char('k').into()),
+    )
+    .await?;
+    assert!(app.transcript_view.is_select_mode());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "k");
+    app_server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn vim_append_and_open_line_leave_transcript_selection() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    app.transcript_cells = vec![Arc::new(PlainHistoryCell::new(vec!["transcript".into()]))];
+    app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 12))?;
+
+    for key in ['a', 'A', 'o'] {
+        app.begin_transcript_selection();
+        app.handle_tui_event(
+            &mut tui,
+            &mut server,
+            TuiEvent::Key(KeyCode::Char(key).into()),
+        )
+        .await?;
+        assert!(!app.transcript_view.is_select_mode(), "key {key}");
+        assert!(
+            app.chat_widget
+                .should_handle_vim_insert_escape(KeyCode::Esc.into()),
+            "key {key}"
+        );
+        // Return to a fresh Normal-mode draft before testing the next edit key.
+        app.chat_widget.toggle_vim_mode_and_notify();
+        app.chat_widget.toggle_vim_mode_and_notify();
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
 async fn select_transcript(
     app: &mut App,
     tui: &mut tui::Tui,

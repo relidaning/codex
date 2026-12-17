@@ -1940,6 +1940,10 @@ impl ChatWidget {
         self.plan_stream_controller.is_some()
     }
 
+    pub(crate) fn composer_cursor_on_first_line(&self) -> bool {
+        self.bottom_pane.composer_cursor_on_first_line()
+    }
+
     pub(crate) fn composer_is_empty(&self) -> bool {
         self.bottom_pane.composer_is_empty() && !self.bottom_pane.is_in_paste_burst()
     }

@@ -236,6 +236,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         pending_startup_thread_start: false,
         pending_server_version_notice: None,
         pending_open_resume_picker: false,
+        project_explorer: Default::default(),
         pending_working_directory_change: None,
         pending_start_managed_worktree: None,
         pending_managed_worktree_creation: false,

@@ -1043,6 +1043,10 @@ pub struct Tui {
     #[serde(default)]
     pub vim_mode_default: bool,
 
+    /// Directories containing projects shown by the app explorer.
+    /// Defaults to /data/apps and /data/open-apps.
+    pub app_directories: Option<Vec<std::path::PathBuf>>,
+
     /// Escape returns from async questions to the composer, preserving the answer draft.
     #[serde(default = "default_true")]
     pub question_esc_back: bool,

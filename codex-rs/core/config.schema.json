@@ -5809,6 +5809,14 @@
           "description": "Enable animations (welcome screen, shimmer effects, spinners). Defaults to `true`.",
           "type": "boolean"
         },
+        "app_directories": {
+          "default": null,
+          "description": "Directories containing projects shown by the app explorer. Defaults to /data/apps and /data/open-apps.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "auto_recap": {
           "default": true,
           "description": "Generate automatic conversation recaps when the terminal is unfocused. Defaults to `true`. Disabling this leaves `/recap` available on demand.",

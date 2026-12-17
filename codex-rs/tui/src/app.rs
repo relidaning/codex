@@ -271,6 +271,7 @@ mod permission_shortcuts;
 mod pets;
 mod platform_actions;
 mod plugin_mentions;
+mod project_explorer;
 pub(crate) mod provider;
 mod rate_limit_refresh;
 mod realtime_delivery;
@@ -693,6 +694,7 @@ pub(crate) struct App {
     pending_server_version_notice: Option<crate::status::remote_connection::ServerVersionNotice>,
     /// Opens the session picker after event dispatch returns, with a fresh stack.
     pending_open_resume_picker: bool,
+    project_explorer: project_explorer::ProjectExplorer,
     /// Runs a requested /cd after event dispatch returns, with a fresh stack.
     pending_working_directory_change: Option<working_directory::PendingWorkingDirectoryChange>,
     /// Starts worktree setup after the event handler returns, with a fresh stack.
@@ -1292,6 +1294,14 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(AppRunControl::Continue);
         }
+        if self.project_explorer.open && matches!(event, TuiEvent::Mouse(_) | TuiEvent::Paste(_)) {
+            return Ok(AppRunControl::Continue);
+        }
+        if let TuiEvent::Key(key) = event
+            && self.handle_project_explorer_key(tui, key)
+        {
+            return Ok(AppRunControl::Continue);
+        }
         let mut event = if let TuiEvent::Key(mut key_event) = event {
             let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
             if self.should_recover_vim_insert_escape(tui, key_event)
@@ -1786,7 +1796,9 @@ impl App {
         if self.chat_widget.dot_room.is_some() {
             self.sync_dot_footer();
         }
-        if self.dot_overlay_has_input_view() && !tui.is_owned_screen() {
+        if self.project_explorer.open
+            || (self.dot_overlay_has_input_view() && !tui.is_owned_screen())
+        {
             return self.render_owned_frame(tui, screen_size, preserve_pet);
         }
         if tui.is_owned_screen() {

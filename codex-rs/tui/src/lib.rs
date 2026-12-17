@@ -2301,6 +2301,7 @@ async fn run_ratatui_app(
         None
     };
 
+    let project_launch_options = cli.project_launch_options();
     let Cli {
         prompt,
         shared,
@@ -2509,6 +2510,7 @@ async fn run_ratatui_app(
         startup_draft,
         managed_worktree,
         daemon_cli_executable,
+        project_launch_options,
     ))
     .await;
 

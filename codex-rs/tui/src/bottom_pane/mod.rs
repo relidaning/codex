@@ -1395,6 +1395,10 @@ impl BottomPane {
         self.composer.current_text()
     }
 
+    pub(crate) fn composer_cursor_on_first_line(&self) -> bool {
+        self.composer.cursor_on_first_visual_line()
+    }
+
     #[cfg(test)]
     pub(crate) fn composer_cursor(&self) -> usize {
         self.composer.current_cursor()

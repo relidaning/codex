@@ -1,6 +1,9 @@
+use std::ffi::OsString;
+
 use clap::Args;
 use clap::FromArgMatches;
 use clap::Parser;
+use clap::ValueEnum;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::ApprovalModeCliArg;
 use codex_utils_cli::CliConfigOverrides;
@@ -105,6 +108,73 @@ pub struct Cli {
     pub config_overrides: CliConfigOverrides,
 }
 
+impl Cli {
+    /// Forward parsed settings without replaying a prompt, attachments, or the original target.
+    pub(crate) fn project_launch_options(&self) -> Vec<OsString> {
+        let mut args = Vec::new();
+        let mut push_option = |flag: &str, value: Option<&str>| {
+            if let Some(value) = value {
+                args.extend([OsString::from(flag), OsString::from(value)]);
+            }
+        };
+        for raw in self.config_overrides.raw_overrides.iter().chain(
+            self.initial_approval_preset
+                .iter()
+                .flat_map(|preset| &preset.config.raw_overrides),
+        ) {
+            push_option("--config", Some(raw));
+        }
+        push_option("--model", self.model.as_deref());
+        push_option("--local-provider", self.oss_provider.as_deref());
+        push_option("--profile", self.config_profile_v2.as_deref());
+        let sandbox = self.sandbox_mode.and_then(|mode| mode.to_possible_value());
+        let approval = self
+            .approval_policy
+            .and_then(|mode| mode.to_possible_value());
+        let preset_overrides_permissions = self
+            .initial_approval_preset
+            .as_ref()
+            .is_some_and(|preset| preset.overrides_root_permissions);
+        if !preset_overrides_permissions {
+            push_option(
+                "--sandbox",
+                sandbox.as_ref().map(clap::builder::PossibleValue::get_name),
+            );
+            push_option(
+                "--ask-for-approval",
+                approval
+                    .as_ref()
+                    .map(clap::builder::PossibleValue::get_name),
+            );
+        }
+        let launch_dir = std::env::current_dir().ok();
+        for dir in &self.add_dir {
+            let path = launch_dir
+                .as_ref()
+                .map_or_else(|| dir.clone(), |cwd| cwd.join(dir));
+            args.extend([OsString::from("--add-dir"), path.into_os_string()]);
+        }
+        for (enabled, flag) in [
+            (self.strict_config, "--strict-config"),
+            (self.no_daemon, "--no-daemon"),
+            (self.no_alt_screen, "--no-alt-screen"),
+            (self.oss, "--oss"),
+            (self.web_search, "--search"),
+            (self.worktree, "--worktree"),
+            (
+                self.dangerously_bypass_approvals_and_sandbox && !preset_overrides_permissions,
+                "--yolo",
+            ),
+            (self.bypass_hook_trust, "--dangerously-bypass-hook-trust"),
+        ] {
+            if enabled {
+                args.push(flag.into());
+            }
+        }
+        args
+    }
+}
+
 impl std::ops::Deref for Cli {
     type Target = SharedCliOptions;
 
@@ -172,4 +242,29 @@ fn mark_tui_args(cmd: clap::Command) -> clap::Command {
              Applies to the initial conversation only. With `codex agents`, applies throughout the session.",
         )
     })
+}
+
+#[cfg(test)]
+mod project_launch_tests {
+    use super::*;
+
+    #[test]
+    fn project_launch_keeps_settings_and_drops_original_dir_and_prompt() {
+        let cli = Cli::try_parse_from([
+            "codex",
+            "--yolo",
+            "--model",
+            "test-model",
+            "--cd",
+            "/original",
+            "original prompt",
+        ])
+        .expect("valid launch arguments");
+        assert_eq!(
+            cli.project_launch_options(),
+            ["--model", "test-model", "--yolo"].map(OsString::from)
+        );
+        let cli = Cli::try_parse_from(["codex"]).expect("default launch arguments");
+        assert!(cli.project_launch_options().is_empty());
+    }
 }

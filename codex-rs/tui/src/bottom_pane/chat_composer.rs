@@ -76,6 +76,7 @@
 //! A pending backend handoff uses the basic editor and paste detection while holding submission.
 //! Redraws preserve the paste detector's window so trailing keys stay with the outgoing composer.
 //! Fresh Vim drafts start in Insert; Normal `/` and `?` search the composer.
+//! A quick `jk` leaves Vim Insert mode without adding text to the draft.
 //! On an empty draft, a standalone Normal `/` enters Insert and opens command completion.
 //! Backspace on an empty Vim search query cancels search and any pending operator.
 //!
@@ -676,6 +677,7 @@ impl ChatComposerConfig {
 pub(crate) struct ChatComposer {
     enhanced_keys_supported: bool,
     draft: DraftState,
+    vim_insert_j: Option<(Instant, usize)>,
     // Session switches rebuild the composer on the production stack.
     popups: Box<PopupState>,
     pub(super) picker_usage: PickerUsage,
@@ -795,6 +797,7 @@ impl ChatComposer {
         let mut this = Self {
             enhanced_keys_supported,
             draft: DraftState::new(default_keymap.clone()),
+            vim_insert_j: None,
             popups: Box::default(),
             picker_usage: PickerUsage::default(),
             app_event_tx,
@@ -1436,6 +1439,7 @@ impl ChatComposer {
     /// footer mode so the visible hints match the new editing surface.
     /// Editors without ordinary undo discard Vim history across mode changes.
     pub(crate) fn set_vim_enabled(&mut self, enabled: bool) {
+        self.vim_insert_j = None;
         if let Some(pasted) = self.draft.paste_burst.flush_before_modified_input() {
             self.apply_paste(pasted);
         }
@@ -1675,6 +1679,10 @@ impl ChatComposer {
         self.draft.bind_mentions_from_snapshot(mention_bindings);
         self.draft.textarea.set_cursor(/*pos*/ 0);
         self.sync_popups();
+    }
+
+    pub(crate) fn cursor_on_first_visual_line(&self) -> bool {
+        self.draft.textarea.cursor_on_first_visual_line()
     }
 
     pub(crate) fn current_cursor(&self) -> usize {
@@ -3790,9 +3798,37 @@ impl ChatComposer {
 
     fn handle_input_basic_with_time(
         &mut self,
-        input: KeyEvent,
+        mut input: KeyEvent,
         now: Instant,
     ) -> (InputResult, bool) {
+        // A quick jk acts as Escape, whether paste detection still holds j
+        // or the editor has already inserted it.
+        let prior_j = self.vim_insert_j.take();
+        if self.draft.textarea.uses_vim_insert_cursor()
+            && input.kind == KeyEventKind::Press
+            && input.modifiers.is_empty()
+        {
+            if input.code == KeyCode::Char('j') && !self.draft.paste_burst.is_active() {
+                self.vim_insert_j = Some((now, self.draft.textarea.cursor()));
+            } else if input.code == KeyCode::Char('k')
+                && let Some((started, position)) = prior_j
+                && now.saturating_duration_since(started) <= std::time::Duration::from_millis(350)
+            {
+                let textarea = &mut self.draft.textarea;
+                let held_j = textarea.cursor() == position
+                    && self.draft.paste_burst.pending_char() == Some('j');
+                let inserted_j = !self.draft.paste_burst.is_active()
+                    && textarea.cursor() == position + 1
+                    && textarea.text().as_bytes().get(position) == Some(&b'j');
+                if held_j || inserted_j {
+                    if inserted_j {
+                        textarea.retract_vim_escape_j(position);
+                    }
+                    self.draft.paste_burst.clear_after_explicit_paste();
+                    input = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+                }
+            }
+        }
         if !self.draft.textarea.is_vim_normal_mode() {
             self.begin_vim_edit(input);
         }
@@ -6827,6 +6863,26 @@ mod tests {
         assert_eq!(result, InputResult::None);
         assert!(needs_redraw, "toggling overlay should request redraw");
         assert!(composer.shortcut_overlay_visible());
+    }
+
+    #[test]
+    fn vim_insert_quick_jk_leaves_normal_mode_with_or_without_paste_detection() {
+        for disable_paste_burst in [false, true] {
+            let (mut composer, _rx) = new_test_composer();
+            composer.set_disable_paste_burst(disable_paste_burst);
+            composer.set_vim_enabled(true);
+            composer.draft.textarea.enter_vim_insert_mode();
+            let now = Instant::now();
+            for (ch, elapsed) in [('j', 0), ('k', 5)] {
+                composer.handle_input_basic_with_time(
+                    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                    now + Duration::from_millis(elapsed),
+                );
+            }
+            assert_eq!(composer.draft.textarea.text(), "");
+            assert!(composer.draft.textarea.is_vim_normal_mode());
+            assert!(!composer.is_in_paste_burst());
+        }
     }
 
     /// Behavior: while a paste-like burst is being captured, `?` must not toggle the shortcut
