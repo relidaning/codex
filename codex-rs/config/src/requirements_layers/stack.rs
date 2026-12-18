@@ -7,11 +7,12 @@
 //! A few fields carry domain-specific meaning that raw TOML replacement would
 //! break:
 //! - `remote_sandbox_config` is evaluated within each layer before merging.
+//! - An MDM-enrolled gateway combines the MDM and effective server provider lists.
 //! - `rules.prefix_rules` append high-priority rules first.
 //! - `hooks` append high-priority event groups first while failing closed on
 //!   active managed-dir conflicts.
 //! - `otel` replaces exact managed values, treats exporters atomically, and
-//!   merges span attributes and fields within each tracestate member by key.
+//!   merges span/resource attributes and fields within each tracestate member by key.
 //! - `permissions.filesystem.deny_read` is a high-priority-first union across
 //!   layers.
 //! - Credential policy retains explicit denials and all file rules at shared and named scopes.
@@ -207,18 +208,27 @@ impl RequirementsLayerStack {
             merge_toml_values(&mut merged_toml, &layer.regular_toml);
         }
 
-        let requirements: ConfigRequirementsToml =
+        let mut requirements: ConfigRequirementsToml =
             merged_toml.try_into().map_err(|err: toml::de::Error| {
                 RequirementsCompositionError::ComposedParse {
                     message: err.to_string(),
                 }
             })?;
-        let mdm_routes_chatgpt = matches!(
+        let mdm_gateway = matches!(
             gateway,
             Some(RequirementSource::MdmManagedPreferences { .. })
-        ) && requirements.manages_chatgpt_route();
+        );
+        let mut server_source = None;
+        if mdm_gateway && let Some(allowed) = &mut requirements.allowed_model_providers {
+            server_source = super::gateway::extend_mdm_allowlist(allowed, &layers);
+        }
+        let mdm_routes_chatgpt = mdm_gateway && requirements.manages_chatgpt_route();
         let mut output = ConfigRequirementsWithSources::default();
         populate_merged_regular_fields_with_sources(&mut output, requirements, &layers);
+        if let (Some(allowed), Some(server)) = (&mut output.allowed_model_providers, server_source)
+        {
+            merge_output_source(&mut allowed.source, server);
+        }
         if let Some(source) = gateway {
             // A lower local requirement cannot supply the endpoint for an approved ChatGPT route.
             if mdm_routes_chatgpt

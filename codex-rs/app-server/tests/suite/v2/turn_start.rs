@@ -59,6 +59,8 @@ use codex_app_server_protocol::ThreadLoadedListParams;
 use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadMetadataUpdateParams;
 use codex_app_server_protocol::ThreadMetadataUpdateResponse;
+use codex_app_server_protocol::ThreadReadParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadShellCommandParams;
@@ -816,7 +818,13 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
         })
         .await?;
     let mut turn_ids = Vec::new();
-    let text = "Automation: Project report\nAutomation ID: project-report\n\nCheck the project.";
+    let text = concat!(
+        "Automation: Project report\n",
+        "Automation ID: project-report\n",
+        "Automation memory: /automations/project-report/memory.md\n",
+        "Last run: never\n\n",
+        "Check the project.",
+    );
     let context = HashMap::from([
         (
             "automation_run".to_owned(),
@@ -848,6 +856,16 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
     }
     assert!(mcp.shutdown_gracefully().await?.success());
     let mut mcp = builder().build_initialized().await?;
+    let read: ThreadReadResponse = mcp
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?;
+    assert_eq!(read.thread.preview, "Check the project.");
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,
@@ -1640,6 +1658,10 @@ async fn turn_start_tracks_thread_originator_in_analytics() -> Result<()> {
             model: Some("mock-model".to_string()),
             thread_source: Some(ThreadSource::User),
             service_name: Some("codex_work_desktop".to_string()),
+            config: Some(HashMap::from([(
+                "windows.allow_mxc".to_string(),
+                json!(false),
+            )])),
             ..Default::default()
         })
         .await?;
@@ -1704,6 +1726,7 @@ async fn turn_start_tracks_thread_originator_in_analytics() -> Result<()> {
     assert_eq!(event["event_params"]["model"], "mock-model");
     assert_eq!(event["event_params"]["model_provider"], "mock_provider");
     assert_eq!(event["event_params"]["sandbox_policy"], "read_only");
+    assert_eq!(event["event_params"]["windows_mxc_opt_out"], true);
     assert_eq!(event["event_params"]["workspace_kind"], "projectless");
     assert_eq!(event["event_params"]["ephemeral"], false);
     assert_eq!(event["event_params"]["thread_source"], "user");

@@ -1357,6 +1357,20 @@ class DesktopOnboardingEntrypoint(RootModel[Literal["life_sciences"]]):
     root: Literal["life_sciences"]
 
 
+class DismissOrganizationMessageParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    message_id: Annotated[str, Field(alias="messageId")]
+    scope_id: Annotated[str, Field(alias="scopeId")]
+
+
+class DismissOrganizationMessageResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+
+
 class InputTextDynamicToolCallOutputContentItem(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2128,6 +2142,14 @@ class GatewayOAuthTarget(RootModel[ConfigServerGatewayOAuthTarget]):
             description="An explicit service to authorize instead of the selected model provider."
         ),
     ]
+
+
+class GatewayOrganizationMessageState(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    dismissed_message_id: Annotated[str | None, Field(alias="dismissedMessageId")] = None
+    scope_id: Annotated[str, Field(alias="scopeId")]
 
 
 class GcpProviderId(RootModel[Literal["gcp"]]):
@@ -3093,6 +3115,26 @@ class MemoryCitationEntry(BaseModel):
 class MergeStrategy(Enum):
     replace = "replace"
     upsert = "upsert"
+
+
+class MessageFileEnvironment(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    cwd: Annotated[
+        LegacyAppPathString | None,
+        Field(
+            description="Working directory of the originating step, used to resolve relative links. Earlier messages may contain only workspace roots."
+        ),
+    ] = None
+    environment_id: Annotated[str, Field(alias="environmentId")]
+    workspace_roots: Annotated[
+        list[LegacyAppPathString],
+        Field(
+            alias="workspaceRoots",
+            description="Absolute workspace roots in the originating computer's native path format.",
+        ),
+    ]
 
 
 class MessagePhase(Enum):
@@ -8922,6 +8964,18 @@ class AccountWorkspaceMessagesReadRequest(BaseModel):
     params: Annotated[None, Field(None)] = None
 
 
+class AccountOrganizationMessagesDismissRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["account/organizationMessages/dismiss"],
+        Field(title="Account/organizationMessages/dismissRequestMethod"),
+    ]
+    params: DismissOrganizationMessageParams
+
+
 class AccountSendAddCreditsNudgeEmailRequest(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -10397,6 +10451,7 @@ class OtelRequirements(BaseModel):
     log_sse_deltas: bool | None = None
     log_user_prompt: bool | None = None
     metrics_exporter: OtelExporter | None = None
+    resource_attributes: dict[str, Any] | None = None
     span_attributes: dict[str, Any] | None = None
     tool_result: OtelToolResultLogConfig | None = None
     trace_exporter: OtelExporter | None = None
@@ -13031,6 +13086,12 @@ class GetWorkspaceMessagesResponse(BaseModel):
             description="Whether the workspace-message backend route is available for this client.",
         ),
     ]
+    gateway: Annotated[
+        GatewayOrganizationMessageState | None,
+        Field(
+            description="Present only for enrolled gateway delivery; dismissal is local to CODEX_HOME."
+        ),
+    ] = None
     messages: Annotated[
         list[WorkspaceMessage],
         Field(description="Active workspace messages returned by the backend."),
@@ -13556,6 +13617,13 @@ class AgentMessageThreadItem(BaseModel):
         ),
     ] = None
     delivery: AgentMessageDelivery | None = None
+    file_environment: Annotated[
+        MessageFileEnvironment | None,
+        Field(
+            alias="fileEnvironment",
+            description="File location captured with this message. Older history may lack this information.",
+        ),
+    ] = None
     id: str
     memory_citation: Annotated[MemoryCitation | None, Field(alias="memoryCitation")] = None
     moderation: AgentMessageModeration | None = None
@@ -15108,6 +15176,7 @@ class ClientRequest(
         | AccountRateLimitResetCreditConsumeRequest
         | AccountUsageReadRequest
         | AccountWorkspaceMessagesReadRequest
+        | AccountOrganizationMessagesDismissRequest
         | AccountSendAddCreditsNudgeEmailRequest
         | FeedbackUploadRequest
         | FeedbackSaveRequest
@@ -15221,6 +15290,7 @@ class ClientRequest(
         | AccountRateLimitResetCreditConsumeRequest
         | AccountUsageReadRequest
         | AccountWorkspaceMessagesReadRequest
+        | AccountOrganizationMessagesDismissRequest
         | AccountSendAddCreditsNudgeEmailRequest
         | FeedbackUploadRequest
         | FeedbackSaveRequest

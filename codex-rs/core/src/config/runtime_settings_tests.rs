@@ -235,6 +235,7 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
                     enabled: false,
                 }),
                 update_plan: None,
+                image_generation: None,
             }),
             ..ConfigToml::default()
         },
@@ -242,6 +243,31 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
     .await?;
 
     assert!(!config.experimental_request_user_input_enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_config_resolves_image_generation_storage() -> std::io::Result<()> {
+    let home = tempdir()?;
+    for (toml, expected) in [
+        ("", ImageGenerationStorage::CodexHome),
+        (
+            "[tools.image_generation]",
+            ImageGenerationStorage::CodexHome,
+        ),
+        (
+            r#"tools.image_generation.storage = "codex_home""#,
+            ImageGenerationStorage::CodexHome,
+        ),
+        (
+            r#"tools.image_generation.storage = "workspace""#,
+            ImageGenerationStorage::Workspace,
+        ),
+    ] {
+        let config = load_base_toml(home.abs(), toml).await?;
+
+        assert_eq!(config.image_generation_storage, expected, "{toml}");
+    }
     Ok(())
 }
 
@@ -1305,6 +1331,9 @@ headers_helper_refresh_interval_ms = 900000
 [otel.span_attributes]
 "example.trace_attr" = "enabled"
 
+[otel.resource_attributes]
+"deployment.team.name" = "platform"
+
 [otel.tracestate.example]
 alpha = "one"
 beta = "two"
@@ -1327,6 +1356,10 @@ beta = "two"
     assert_eq!(
         config.otel.span_attributes,
         HashMap::from([("example.trace_attr".to_string(), "enabled".to_string())])
+    );
+    assert_eq!(
+        config.otel.resource_attributes,
+        HashMap::from([("deployment.team.name".to_string(), "platform".to_string())])
     );
     assert_eq!(
         config.otel.tracestate,
@@ -1353,6 +1386,10 @@ environment = "test"
 "" = "missing-key"
 "example.trace_attr" = "enabled"
 
+[otel.resource_attributes]
+"" = "missing-key"
+"deployment.team.name" = "platform"
+
 [otel.tracestate.example]
 alpha = "one"
 beta = "two\ntoo"
@@ -1364,6 +1401,11 @@ alpha = "one\ntwo"
     .await?;
 
     assert_eq!(config.otel.environment, "test");
+    assert_eq!(
+        config.otel.resource_attributes,
+        HashMap::from([("deployment.team.name".to_string(), "platform".to_string())])
+    );
+    assert!(config.startup_warnings.iter().any(|warning| warning.contains("Ignoring invalid `otel.resource_attributes` config: configured resource attribute key must not be empty")));
     assert_eq!(
         config.otel.span_attributes,
         HashMap::from([("example.trace_attr".to_string(), "enabled".to_string())])
