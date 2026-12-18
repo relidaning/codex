@@ -1399,6 +1399,10 @@ impl BottomPane {
         self.composer.cursor_on_first_visual_line()
     }
 
+    pub(crate) fn set_transcript_yank(&mut self, text: String) {
+        self.composer.set_transcript_yank(text);
+    }
+
     #[cfg(test)]
     pub(crate) fn composer_cursor(&self) -> usize {
         self.composer.current_cursor()

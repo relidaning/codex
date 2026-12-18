@@ -1041,7 +1041,13 @@ impl App {
         // Measure the composer to find the space available for transcript rows.
         // Painting those rows tells us whether newer activity is still hidden,
         // which can change the footer hint and the composer's measured height.
-        let footer = view.footer_with_navigation(footer_width, motion, latest_navigation);
+        let show_selection_hints = !chat_widget.composer_is_vim_enabled();
+        let footer = view.footer_with_selection_hints(
+            footer_width,
+            motion,
+            latest_navigation,
+            show_selection_hints,
+        );
         let max_composer_height = side_pane::composer_height_limit(area.height);
         let options = |interacting| ComposerRenderOptions {
             unfocused,
@@ -1099,8 +1105,14 @@ impl App {
                 && view.composer_gap_has_content(transcript_width, hint, now);
         }
         // Refresh the hint using the rows just painted.
-        let footer = prompt_footer
-            .or_else(|| view.footer_with_navigation(footer_width, motion, latest_navigation));
+        let footer = prompt_footer.or_else(|| {
+            view.footer_with_selection_hints(
+                footer_width,
+                motion,
+                latest_navigation,
+                show_selection_hints,
+            )
+        });
         let bottom = chat_widget.bottom_pane_renderable(ComposerRenderOptions {
             footer: footer.as_ref(),
             composer_gap: composer_gap.as_ref(),
@@ -1602,6 +1614,7 @@ impl App {
                 &vim.insert_line_start, &vim.open_line_below, &vim.open_line_above,
                 &vim.enter_replace_mode, &vim.substitute_char, &vim.substitute_line,
                 &vim.change_to_line_end, &vim.start_change_operator,
+                &vim.paste_after, &vim.paste_before,
             ].iter().any(|binding| binding.is_pressed(*key)))
         {
             self.end_transcript_selection();
@@ -1854,6 +1867,13 @@ impl App {
             }
             return self.handle_owned_backtrack_event(tui, event);
         };
+        if vim_normal_composer
+            && was_select_mode
+            && matches!(event, TuiEvent::Key(_))
+            && let ViewAction::Copy(text) | ViewAction::CopyAndFollow(text) = &action
+        {
+            self.chat_widget.set_transcript_yank(text.clone());
+        }
         let resume_following = matches!(action, ViewAction::CopyAndFollow(_));
         if !matches!(action, ViewAction::ExitSelectMode) {
             let thread_view = self.thread_views.current_mut();

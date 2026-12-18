@@ -43,6 +43,15 @@ async fn empty_vim_normal_prompt_routes_motions_to_transcript() -> Result<()> {
         .await?;
     }
     assert!(app.transcript_view.is_select_mode());
+    app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 12))?;
+    let rendered = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal)
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect::<String>();
+    assert!(!rendered.contains("copy & latest"));
+    assert!(!rendered.contains("y/⌃c copy"));
+    assert!(rendered.contains("NORMAL"));
     let selected = app
         .selected_transcript_text()
         .expect("selected transcript text");
@@ -77,6 +86,22 @@ async fn empty_vim_normal_prompt_routes_motions_to_transcript() -> Result<()> {
     .await?;
     assert!(app.transcript_view.is_select_mode());
     assert_eq!(app.chat_widget.composer_text_with_pending(), "k");
+    app.handle_tui_event(
+        &mut tui,
+        &mut app_server,
+        TuiEvent::Key(KeyCode::Char('p').into()),
+    )
+    .await?;
+    assert!(!app.transcript_view.is_select_mode());
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        format!("k{selected}")
+    );
+    assert!(
+        app.chat_widget
+            .keymap_contexts()
+            .contains(KeymapContext::VimNormal)
+    );
     app_server.shutdown().await?;
     Ok(())
 }

@@ -197,6 +197,8 @@
 //! the fresh composer so Vim yanks survive `/new`, `/cd`, and thread switches. Rich objects retain
 //! their original image paths, mention targets, and collapsed-paste contents. Pasted objects receive
 //! fresh identities and labels, including in Replace mode, where Backspace removes them atomically.
+//! Copying from transcript selection in Vim Normal mode also fills this register with plain text,
+//! so `p` and `P` can paste into the draft through the usual Vim editing path.
 //!
 //! # Parent-Owned Thread Mode
 //!
@@ -1471,6 +1473,13 @@ impl ChatComposer {
 
     pub(crate) fn restore_kill_buffer_snapshot(&mut self, snapshot: KillBufferSnapshot) {
         vim_register::restore_snapshot(self, snapshot);
+    }
+
+    pub(super) fn set_transcript_yank(&mut self, text: String) {
+        self.draft
+            .textarea
+            .restore_kill_buffer_snapshot(super::textarea::KillBufferSnapshot::plain_text(text));
+        vim_register::sync(self);
     }
 
     /// Restore draft history transferred from the startup composer.

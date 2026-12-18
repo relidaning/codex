@@ -221,6 +221,17 @@ impl Default for TextArea {
     }
 }
 
+impl KillBufferSnapshot {
+    pub(super) fn plain_text(text: String) -> Self {
+        Self {
+            literal_slash: text.starts_with('/').then_some(0),
+            text,
+            kind: KillBufferKind::Characterwise,
+            elements: Arc::default(),
+        }
+    }
+}
+
 impl TextArea {
     pub fn new() -> Self {
         Self::with_keymap(RuntimeKeymap::defaults(), AmbiguousWidth::Narrow)

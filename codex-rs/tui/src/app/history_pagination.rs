@@ -7,10 +7,12 @@ use super::view_history::HistoryPrint;
 use super::*;
 use crate::app_server_session::HISTORY_ITEM_PAGE_LIMIT;
 use crate::app_server_session::thread_items_page_params;
+use crate::keymap::KeymapContext;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::TranscriptCells;
 use crate::thread_transcript::thread_items_to_transcript_cells;
+use crate::transcript_view::ViewAction;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ThreadItemsListResponse;
 
@@ -460,6 +462,13 @@ impl App {
         let focused = self.current_displayed_thread_id() == Some(thread_id);
         let browsing = focused && self.browsing_needs_history();
         let active = focused && self.overlay.is_none();
+        let vim_normal_composer = active
+            && self.chat_widget.no_modal_or_popup_active()
+            && !self.chat_widget.is_read_only_view()
+            && self
+                .chat_widget
+                .keymap_contexts()
+                .contains(KeymapContext::VimNormal);
         let has_older = app_server.has_older_history(thread_id);
         let Some(target) = self.view_for_thread_mut(thread_id) else {
             return;
@@ -484,6 +493,9 @@ impl App {
                 crate::clipboard_copy::CopyFormat::Markdown,
             ) {
                 view.show_copy_feedback(&result, characters);
+            }
+            if vim_normal_composer && let ViewAction::Copy(text) = action {
+                self.chat_widget.set_transcript_yank(text);
             }
         }
         if has_older

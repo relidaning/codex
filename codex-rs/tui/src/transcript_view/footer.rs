@@ -29,13 +29,25 @@ impl TranscriptView {
         motion: MotionMode,
         latest_navigation: &str,
     ) -> Option<TranscriptFooter> {
+        self.footer_with_selection_hints(width, motion, latest_navigation, /*show_hints*/ true)
+    }
+
+    pub(crate) fn footer_with_selection_hints(
+        &self,
+        width: u16,
+        motion: MotionMode,
+        latest_navigation: &str,
+        show_hints: bool,
+    ) -> Option<TranscriptFooter> {
         if let Some(mode) = &self.copy_mode {
+            let mut lines = vec![Line::from(format!("Copy {}", mode.label.to_lowercase())).bold()];
+            if show_hints {
+                lines.push(navigation_line(
+                    "↑/↓/j/k select · g/G ends · enter copy · esc close",
+                ));
+            }
             return Some(TranscriptFooter {
-                text: vec![
-                    Line::from(format!("Copy {}", mode.label.to_lowercase())).bold(),
-                    navigation_line("↑/↓/j/k select · g/G ends · enter copy · esc close"),
-                ]
-                .into(),
+                text: lines.into(),
                 cursor_column: None,
                 is_interactive: true,
             });
@@ -58,6 +70,13 @@ impl TranscriptView {
                 ]
                 .into(),
                 cursor_column: Some(cursor),
+                is_interactive: true,
+            });
+        }
+        if !show_hints && self.is_select_mode() {
+            return self.is_yanking_history().then(|| TranscriptFooter {
+                text: Line::from("Loading older lines to copy…").dim().into(),
+                cursor_column: None,
                 is_interactive: true,
             });
         }

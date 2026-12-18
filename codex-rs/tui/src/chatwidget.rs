@@ -1944,6 +1944,10 @@ impl ChatWidget {
         self.bottom_pane.composer_cursor_on_first_line()
     }
 
+    pub(crate) fn set_transcript_yank(&mut self, text: String) {
+        self.bottom_pane.set_transcript_yank(text);
+    }
+
     pub(crate) fn composer_is_empty(&self) -> bool {
         self.bottom_pane.composer_is_empty() && !self.bottom_pane.is_in_paste_burst()
     }
