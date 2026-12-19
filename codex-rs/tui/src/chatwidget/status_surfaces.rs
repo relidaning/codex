@@ -39,8 +39,8 @@ pub(super) const TERMINAL_TITLE_SPINNER_INTERVAL: Duration = Duration::from_mill
 const TERMINAL_TITLE_ACTION_REQUIRED_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Prefix shown in the terminal title when the agent is blocked on user input.
-const TERMINAL_TITLE_ACTION_REQUIRED_PREFIX: &str = "[ ! ] Action Required";
-const TERMINAL_TITLE_ACTION_REQUIRED_PREFIX_HIDDEN: &str = "[ . ] Action Required";
+const TERMINAL_TITLE_ACTION_REQUIRED_PREFIX: &str = "[?]";
+const TERMINAL_TITLE_ACTION_REQUIRED_PREFIX_HIDDEN: &str = "[?] ·";
 
 #[derive(Debug)]
 /// Parsed status-surface configuration for one refresh pass.
@@ -353,6 +353,7 @@ impl ChatWidget {
             ProgramStatus::Done | ProgramStatus::Error
         ) {
             self.status_state.program_status_after_turn = ProgramStatus::Idle;
+            self.refresh_terminal_title();
             self.request_redraw();
         }
     }
@@ -375,7 +376,7 @@ impl ChatWidget {
         if self.terminal_title_shows_action_required_with_selections(selections) {
             let title = self.action_required_terminal_title_text(selections, now);
             return Some(if self.realtime_microphone_is_listening() {
-                format!("● {title}")
+                format!("{title} ●")
             } else {
                 title
             });
@@ -396,6 +397,18 @@ impl ChatWidget {
                 previous = Some(item);
                 title
             });
+        if self.desired_program_status() == ProgramStatus::Done
+            && selections
+                .terminal_title_items
+                .contains(&TerminalTitleItem::Spinner)
+        {
+            let marker = if self.status_state.reply_ends_in_question {
+                "[?]"
+            } else {
+                "[!]"
+            };
+            return Some(format!("{marker} {title}").trim_end().to_owned());
+        }
         (!title.is_empty()).then_some(title)
     }
 

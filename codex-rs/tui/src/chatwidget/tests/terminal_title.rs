@@ -154,10 +154,7 @@ async fn terminal_title_shows_action_required_while_exec_approval_is_pending() {
         )
     );
 
-    assert_eq!(
-        chat.last_terminal_title,
-        Some("[ ! ] Action Required | project".to_string())
-    );
+    assert_eq!(chat.last_terminal_title, Some("[?] | project".to_string()));
     assert!(!chat.should_animate_terminal_title_spinner());
 
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
@@ -168,7 +165,7 @@ async fn terminal_title_shows_action_required_while_exec_approval_is_pending() {
         .as_deref()
         .expect("terminal title should be restored after approval");
     assert!(title.contains("project"));
-    assert!(!title.contains("Action Required"));
+    assert!(!title.starts_with("[?]"));
     assert!(chat.should_animate_terminal_title_spinner());
 
     for (animations, title_items) in [(false, None), (true, Some(Vec::new()))] {
@@ -248,15 +245,12 @@ async fn terminal_title_action_required_blinks_when_animations_are_enabled() {
 
     assert_eq!(
         chat.last_terminal_title,
-        Some("[ . ] Action Required | project".to_string())
+        Some("[?] · | project".to_string())
     );
     assert!(chat.should_animate_terminal_title_action_required());
     chat.local_settings.tui.effects.title = false;
     chat.refresh_terminal_title();
-    assert_eq!(
-        chat.last_terminal_title,
-        Some("[ ! ] Action Required | project".into())
-    );
+    assert_eq!(chat.last_terminal_title, Some("[?] | project".into()));
     assert!(!chat.should_animate_terminal_title_action_required());
 }
 
@@ -290,10 +284,7 @@ async fn terminal_title_activity_indicators_do_not_animate_when_animations_are_d
 
     chat.pre_draw_tick();
 
-    assert_eq!(
-        chat.last_terminal_title,
-        Some("[ ! ] Action Required | project".to_string())
-    );
+    assert_eq!(chat.last_terminal_title, Some("[?] | project".to_string()));
     assert!(!chat.should_animate_terminal_title_action_required());
 }
 
@@ -352,4 +343,23 @@ async fn thread_identity_renders_names_and_fallbacks_on_both_surfaces() {
         chat.terminal_title_value_for_item(TerminalTitleItem::ThreadName, Instant::now()),
         None
     );
+}
+
+#[tokio::test]
+async fn terminal_title_marks_live_replies_until_acknowledged() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(None).await;
+    chat.local_settings.tui.animations = false;
+    for (reply, marker) in [
+        ("Finished.", "[!]"),
+        ("Which one?", "[?]"),
+        ("**继续？**", "[?]"),
+    ] {
+        chat.on_task_started();
+        chat.on_task_complete(Some(reply.to_string()), None, false);
+        assert_eq!(chat.last_terminal_title, Some(format!("{marker} project")));
+        chat.acknowledge_program_status();
+        assert_eq!(chat.last_terminal_title.as_deref(), Some("project"));
+    }
+    chat.on_task_complete(Some("Old reply".to_string()), None, true);
+    assert_eq!(chat.last_terminal_title.as_deref(), Some("project"));
 }

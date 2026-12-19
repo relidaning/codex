@@ -210,6 +210,9 @@ impl ChatWidget {
         self.clear_active_hook_cell();
         self.clear_guardian_review_status();
         self.turn_lifecycle.finish();
+        self.status_state.reply_ends_in_question = notification_response
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_'))
+            .ends_with(['?', '？']);
         self.status_state.program_status_after_turn = if from_replay {
             crate::terminal_program_status::ProgramStatus::Idle
         } else {

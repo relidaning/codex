@@ -241,7 +241,7 @@ pub(crate) trait BottomPaneView: Renderable {
 
     /// Whether this view means the session is blocked waiting for the user.
     ///
-    /// Views that return `true` surface an "Action Required" terminal title
+    /// Views that return `true` show a `[?]` terminal title prefix
     /// instead of the normal working spinner so terminal tabs clearly show that
     /// Codex needs user input.
     fn terminal_title_requires_action(&self) -> bool {

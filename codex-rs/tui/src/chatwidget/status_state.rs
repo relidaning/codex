@@ -122,6 +122,8 @@ pub(super) struct StatusState {
     /// Result of the latest live turn until the user interacts again. Active
     /// work and blocking prompts take precedence over this value.
     pub(super) program_status_after_turn: ProgramStatus,
+    /// Plain-text questions have no structured input request. Used only for Done.
+    pub(super) reply_ends_in_question: bool,
     pub(super) retry_status_header: Option<String>,
     pub(super) pending_status_indicator_restore: bool,
 }
@@ -136,6 +138,7 @@ impl Default for StatusState {
             pending_guardian_review_status: PendingGuardianReviewStatus::default(),
             terminal_title_status_kind: TerminalTitleStatusKind::Working,
             program_status_after_turn: ProgramStatus::Idle,
+            reply_ends_in_question: false,
             retry_status_header: None,
             pending_status_indicator_restore: false,
         }
