@@ -1,4 +1,5 @@
 //! A read-only view of the scheduler's atomic snapshots. Do not infer acceptance from tool logs.
+mod dag;
 mod logs;
 mod timeline;
 use super::ChatWidget;
@@ -18,6 +19,20 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use timeline::Timeline;
+
+fn agent_color(index: usize) -> Color {
+    const COLORS: [Color; 8] = [
+        Color::Cyan,
+        Color::Yellow,
+        Color::Green,
+        Color::Magenta,
+        Color::LightBlue,
+        Color::LightRed,
+        Color::LightGreen,
+        Color::LightMagenta,
+    ];
+    COLORS[index % COLORS.len()]
+}
 
 #[derive(Default, PartialEq, Copy, Clone)]
 enum Page {
@@ -442,19 +457,7 @@ impl Dashboard {
         }
         match self.page {
             Page::Graph => {
-                lines.push(Line::from("Prerequisites → task").cyan());
-                for t in tasks {
-                    let deps = t["depends_on"]
-                        .as_array()
-                        .map(|v| v.iter().map(text).collect::<Vec<_>>().join(" + "))
-                        .unwrap_or_default();
-                    lines.push(Line::from(format!(
-                        "{} → {} · {}",
-                        if deps.is_empty() { "start" } else { &deps },
-                        text(&t["task_id"]),
-                        text(&t["state"])
-                    )));
-                }
+                lines.extend(dag::lines(tasks, inner.width as usize, self.selected));
             }
             Page::Timeline => {
                 lines.push(Line::from("Execution timeline").cyan().bold());
@@ -643,7 +646,7 @@ mod tests {
         panel.key(key(KeyCode::Enter));
         assert!(screen(&panel, side).contains("check example"));
         panel.key(key(KeyCode::Char('d')));
-        assert!(screen(&panel, side).contains("a → b"));
+        assert!(screen(&panel, side).contains("▶"));
         panel.key(key(KeyCode::Char('l')));
         panel.refresh(true);
         assert!(screen(&panel, side).contains("verified output"));

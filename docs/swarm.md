@@ -95,7 +95,15 @@ most recently updated run in the current repository.
 | Esc | Return to the list, then close the panel without stopping work |
 
 Use `/swarm hide` to hide the dashboard and `/swarm timeline` to open the chart directly.
-Each row uses the same time axis. `█` marks solo work, `▓` marks overlap and `·` marks idle time.
+The timeline uses one colored row per task. Read the elapsed clock below the bars.
+`━` marks work and `·` marks idle time. Bars aligned vertically show overlapping
+task windows at the chart’s resolution. The legend gives start and end times.
+Task labels (A1, A2, …) and colors stay consistent across the timeline and DAG.
+
+Press `d` with the panel focused to follow dependencies from top to bottom.
+`●` marks a root, `├` a branch, `╪` a crossing without a join, and `▶` a dependent task.
+Wide graphs switch to a compact list of incoming edges to preserve all prerequisites.
+
 Peak counts simultaneous tasks. Parallel time counts each interval with at least
 two active tasks once. The scheduler measures task windows including checks and
 rework, so overlap does not measure simultaneous model calls.
