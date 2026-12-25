@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Brick Breaker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header>
+<h1 aria-label="Neon Brick Breaker"><canvas id="logo" width="1200" height="100"></canvas></h1>
+<nav aria-label="Game controls">
+<button id="pause" title="Pause (P)" aria-label="Pause"><span>Ⅱ</span></button>
+<button id="restart" title="Restart (R)" aria-label="Restart">↻</button>
+<button id="sound" title="Mute (M)" aria-label="Mute"><canvas id="speaker" width="60" height="60"></canvas></button>
+</nav>
+</header>
+<section aria-label="Scoreboard">
+<div>Score<b id="score"></b></div><div>Best<b id="best"></b></div><div>Level<b id="level"></b></div><div>Combo<b id="combo"></b></div><div>Lives<b id="lives"></b></div>
+</section>
+<canvas id="board" width="960" height="640" aria-label="Brick Breaker. Move with arrows, A and D or pointer. Space to launch or resume."></canvas>
+<footer><span class="keys">← → / A D &nbsp; Move　 Space &nbsp; Launch　 P &nbsp; Pause　 R &nbsp; Restart　 M &nbsp; Sound</span><span class="touch">Drag to move · Tap to launch or resume</span><aside><i>●●●</i> Multi　<i>↔</i> Wide　<i>◷</i> Slow</aside></footer>
+</main>
+<script src="engine.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
