@@ -240,6 +240,14 @@ pub(crate) async fn run_turn(
     prewarmed_client_session: Option<ModelClientSession>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<String>> {
+    if turn_context.config.swarm_worker.is_none()
+        && user_input_items(&input)
+            .any(|item| matches!(item, ResolvedUserInput::Text { text, .. } if text.starts_with("/swarm ")))
+    {
+        turn_context
+            .extension_data
+            .get_or_init(crate::swarm::Parent::default);
+    }
     let model_info = turn_context.capture_current_model_info();
     if !model_info.input_modalities.contains(&InputModality::Audio)
         && input.iter().any(turn_input_has_uploaded_audio_file)
@@ -590,6 +598,11 @@ pub(crate) async fn run_turn(
     let mut guardian_budget_compacted = false;
     let mut unfinished_plan_id = None;
     loop {
+        if let Some(worker) = &turn_context.config.swarm_worker
+            && !worker.step()
+        {
+            return Ok(None);
+        }
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.

@@ -40,7 +40,7 @@ struct AgentToolOutput<T> {
     success: Option<bool>,
 }
 
-pub(super) fn agent_tool_output(
+pub(crate) fn agent_tool_output(
     tool_name: &'static str,
     result: impl Serialize + Send + 'static,
 ) -> Box<dyn ToolOutput> {

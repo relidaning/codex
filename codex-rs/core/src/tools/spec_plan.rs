@@ -196,6 +196,17 @@ pub(crate) fn build_tool_router(
     };
     step_store.insert_arc(Arc::clone(&tool_policy));
     let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
+    if crate::swarm::register(turn_context, &mut registry) {
+        return assemble_tool_router(
+            turn_context,
+            model_info,
+            registry,
+            Vec::new(),
+            ToolMode::Direct,
+            BTreeMap::new(),
+            None,
+        );
+    }
     if tool_policy.dynamic_tools_only {
         // Removing a built-in at runtime could expose a previously shadowed client handler.
         if !session.tool_policy.dynamic_tools_only {

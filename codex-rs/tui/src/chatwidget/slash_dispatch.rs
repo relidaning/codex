@@ -475,6 +475,7 @@ impl ChatWidget {
             SlashCommand::Presets => {
                 self.open_quick_dial_menu();
             }
+            SlashCommand::Swarm => self.add_error_message("Usage: /swarm <instruction>".into()),
             SlashCommand::Plan => {
                 self.apply_plan_slash_command();
             }
@@ -1074,6 +1075,18 @@ impl ChatWidget {
                     Some(trimmed.to_string()),
                 );
             }
+            SlashCommand::Swarm if !trimmed.is_empty() => {
+                let mut message = self.prepared_inline_user_message(
+                    args,
+                    text_elements,
+                    local_images,
+                    remote_image_urls,
+                    mention_bindings,
+                    source,
+                );
+                message.prepend_prefix("/swarm Plan the dependency graph and call run_swarm once. Report accepted and blocked work. Goal: ");
+                self.submit_user_message(message);
+            }
             SlashCommand::Plan if !trimmed.is_empty() => {
                 let plan_available = self.apply_plan_slash_command();
                 let mut user_message = self.prepared_inline_user_message(
@@ -1501,6 +1514,7 @@ impl ChatWidget {
             | SlashCommand::Model
             | SlashCommand::Presets
             | SlashCommand::Plan
+            | SlashCommand::Swarm
             | SlashCommand::Goal
             | SlashCommand::Persistent
             | SlashCommand::Side

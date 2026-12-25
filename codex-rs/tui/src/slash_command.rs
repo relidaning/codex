@@ -42,6 +42,7 @@ pub enum SlashCommand {
     Config,
     Recap,
     Plan,
+    Swarm,
     Voice,
     Goal,
     Persistent,
@@ -144,6 +145,7 @@ impl SlashCommand {
                 "include current selection, open files, and other context from your IDE"
             }
             SlashCommand::Plan => "switch to Plan mode",
+            SlashCommand::Swarm => "plan and run isolated native workers",
             SlashCommand::Voice => "start or stop voice; use /voice settings to choose a voice",
             SlashCommand::Persistent => "enable persistent mode",
             SlashCommand::Goal => "set or view the goal for a long-running task",
@@ -189,6 +191,7 @@ impl SlashCommand {
                 | SlashCommand::Clear
                 | SlashCommand::Fork
                 | SlashCommand::Plan
+                | SlashCommand::Swarm
                 | SlashCommand::Goal
                 | SlashCommand::Voice
                 | SlashCommand::Ide
@@ -281,6 +284,7 @@ impl SlashCommand {
             | SlashCommand::Import
             | SlashCommand::Review
             | SlashCommand::Plan
+            | SlashCommand::Swarm
             | SlashCommand::Cd
             | SlashCommand::Clear
             | SlashCommand::Logout
@@ -363,6 +367,13 @@ mod tests {
     use std::str::FromStr;
 
     use super::SlashCommand;
+
+    #[test]
+    fn swarm_supports_inline_goals_only_while_idle() {
+        assert_eq!("swarm".parse(), Ok(SlashCommand::Swarm));
+        assert!(SlashCommand::Swarm.supports_inline_args());
+        assert!(!SlashCommand::Swarm.available_during_task());
+    }
 
     #[test]
     fn stop_command_is_canonical_name() {

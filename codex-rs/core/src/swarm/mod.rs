@@ -1,0 +1,324 @@
+//! Native /swarm adapter. The turn marker and worker capability are process-local.
+mod graph;
+mod runtime;
+mod workspace;
+use crate::function_tool::FunctionCallError;
+use crate::session::turn_context::TurnContext;
+use crate::tools::context::{ToolInvocation, ToolPayload};
+use crate::tools::handlers::multi_agents_common::agent_tool_output;
+use crate::tools::registry::{CoreToolRuntime, ToolExecutor, ToolRegistry};
+use anyhow::{Result, ensure};
+use codex_tools::{ResponsesApiTool, ToolName, ToolSpec};
+use graph::Task;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use tokio::sync::{Mutex, oneshot};
+
+#[derive(Default)]
+pub(crate) struct Parent(AtomicBool);
+
+#[derive(Debug)]
+pub(crate) struct Worker {
+    task: Task,
+    path: PathBuf,
+    log: PathBuf,
+    remaining: Arc<AtomicUsize>,
+    sender: Mutex<Option<oneshot::Sender<Value>>>,
+    stopped: AtomicBool,
+}
+impl PartialEq for Worker {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Worker {
+    pub(crate) fn step(&self) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && self
+                .remaining
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+    }
+    fn log(&self, value: &Value) -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)?;
+        writeln!(file, "{value}")?;
+        Ok(())
+    }
+    // No host network, user environment, home, sockets, or writable checkout.
+    async fn check(&self, cmd: &str) -> Result<Value> {
+        let mut process = tokio::process::Command::new("/usr/bin/bwrap");
+        process.kill_on_drop(true).env_clear().args([
+            "--die-with-parent",
+            "--unshare-all",
+            "--new-session",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+        ]);
+        for path in ["/bin", "/lib", "/lib64"] {
+            if std::path::Path::new(path).exists() {
+                process.args(["--ro-bind", path, path]);
+            }
+        }
+        let out = process
+            .args([
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/tmp",
+                "--setenv",
+                "HOME",
+                "/tmp",
+                "--setenv",
+                "PATH",
+                "/usr/bin:/bin",
+                "--ro-bind",
+            ])
+            .arg(&self.path)
+            .args([
+                "/work",
+                "--ro-bind",
+                "/dev/null",
+                "/work/.git",
+                "--chdir",
+                "/work",
+                "/bin/sh",
+                "-c",
+                cmd,
+            ])
+            .output()
+            .await?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let code = out.status.code().unwrap_or(-1);
+        self.log(&json!({"command":cmd,"exit_code":code,"stdout":stdout,"stderr":stderr}))?;
+        Ok(
+            json!({"command":cmd,"exit_code":code,"stdout":short(&stdout,800),"stderr":short(&stderr,800)}),
+        )
+    }
+    async fn handle(&self, name: &str, args: Value) -> Result<Value> {
+        let mut sender = self.sender.lock().await;
+        ensure!(
+            sender.is_some() && !self.stopped.load(Ordering::SeqCst),
+            "worker closed"
+        );
+        self.log(&json!({"tool":name,"input":args}))?;
+        let field = |k: &str| {
+            args[k]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing {k}"))
+        };
+        let result = match name {
+            "inspect_workspace" => self.check(field("command")?).await?,
+            "write_file" => {
+                workspace::write(
+                    &self.path,
+                    &self.task.allowed_paths,
+                    field("path")?,
+                    if args["delete"] == true {
+                        None
+                    } else {
+                        Some(field("contents")?)
+                    },
+                )?;
+                json!("saved")
+            }
+            "report_result" => {
+                let mut checks = vec![];
+                let summary = short(field("summary")?, 1000);
+                let risks = short(field("risks")?, 600);
+                for command in &self.task.verify_commands {
+                    checks.push(self.check(command).await?);
+                }
+                let report = json!({"summary":summary,"risks":risks,"checks":checks});
+                self.stopped.store(true, Ordering::SeqCst);
+                sender
+                    .take()
+                    .expect("sender checked under lock")
+                    .send(report)
+                    .map_err(|_| anyhow::anyhow!("run closed"))?;
+                json!("reported")
+            }
+            _ => anyhow::bail!("unknown worker operation"),
+        };
+        self.log(&result)?;
+        Ok(result)
+    }
+}
+fn short(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+pub(crate) fn register(turn: &TurnContext, registry: &mut ToolRegistry) -> bool {
+    if turn.config.swarm_worker.is_some() {
+        for name in ["inspect_workspace", "write_file", "report_result"] {
+            registry.add(Handler(name));
+        }
+    } else if turn.extension_data.get::<Parent>().is_some() {
+        registry.add(Handler("list_swarm_files"));
+        registry.add(Handler("run_swarm"));
+    } else {
+        return false;
+    }
+    true
+}
+struct Handler(&'static str);
+impl CoreToolRuntime for Handler {
+    fn matches_kind(&self, payload: &ToolPayload) -> bool {
+        matches!(payload, ToolPayload::Function { .. })
+    }
+}
+impl ToolExecutor<ToolInvocation> for Handler {
+    fn tool_name(&self) -> ToolName {
+        ToolName::plain(self.0)
+    }
+    fn spec(&self) -> ToolSpec {
+        let string = json!({"type":"string"});
+        let strings = json!({"type":"array","items":string});
+        let (description, properties) = match self.0 {
+            "list_swarm_files" => (
+                "Find tracked repository paths before planning. Pass a substring or the empty string.",
+                json!({"contains":string}),
+            ),
+            "run_swarm" => (
+                "Submit one DAG of up to 32 worker tasks. Use unique alphanumeric IDs, narrow relative file paths (empty for read only), immutable independent verification shell commands, and prerequisite IDs. Checks run in a read-only Linux checkout with /usr, private /tmp, no network. Accepted tasks are committed automatically.",
+                json!({"tasks":{"type":"array","items":{"type":"object","properties":{"task_id":string,"goal":string,"allowed_paths":strings,"verify_commands":strings,"depends_on":strings},"required":["task_id","goal","allowed_paths","verify_commands","depends_on"],"additionalProperties":false}}}),
+            ),
+            "inspect_workspace" => (
+                "Inspect the isolated read-only checkout with a short shell command.",
+                json!({"command":string}),
+            ),
+            "write_file" => (
+                "Write a complete UTF-8 file under an allowed path. Set delete=true and contents empty to delete.",
+                json!({"path":string,"contents":string,"delete":{"type":"boolean"}}),
+            ),
+            _ => (
+                "Finish work. This runs the fixed parent checks and attaches their results and the actual diff.",
+                json!({"summary":string,"risks":string}),
+            ),
+        };
+        let required = properties
+            .as_object()
+            .expect("static properties")
+            .keys()
+            .collect::<Vec<_>>();
+        let parameters = json!({
+            "type":"object", "properties":properties, "required":required, "additionalProperties":false
+        });
+        ToolSpec::Function(ResponsesApiTool {
+            name: self.0.into(),
+            description: description.into(),
+            strict: false,
+            defer_loading: None,
+            output_schema: None,
+            parameters: serde_json::from_value(parameters).expect("static swarm schema"),
+        })
+    }
+    fn handle(&self, inv: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+        Box::pin(async move {
+            let result: Result<Value> = async {
+                let ToolPayload::Function { arguments } = &inv.payload else {
+                    anyhow::bail!("expected function")
+                };
+                let args: Value = serde_json::from_str(arguments)?;
+                if let Some(worker) = &inv.step_context.turn.config.swarm_worker {
+                    worker.handle(self.0, args).await
+                } else if self.0 == "list_swarm_files" {
+                    let root = runtime::local_root(&inv)?;
+                    let filter = args["contains"].as_str().unwrap_or_default();
+                    workspace::tracked_paths(root.as_path(), filter)
+                } else {
+                    runtime::run(&inv, serde_json::from_value(args["tasks"].clone())?).await
+                }
+            }
+            .await;
+            result
+                .map(|v| agent_tool_output(self.0, v))
+                .map_err(|e| FunctionCallError::RespondToModel(e.to_string()))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swarm_tool_schemas() {
+        for name in [
+            "run_swarm",
+            "report_result",
+            "write_file",
+            "inspect_workspace",
+        ] {
+            let ToolSpec::Function(spec) = Handler(name).spec() else {
+                panic!("expected function")
+            };
+            assert_eq!(spec.name, name);
+            assert_eq!(
+                serde_json::to_value(spec.parameters).expect("schema")["type"],
+                "object"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn swarm_report_uses_real_exit_status() -> Result<()> {
+        if !std::path::Path::new("/usr/bin/bwrap").exists() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("checkout");
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join(".git"), "private")?;
+        let (tx, rx) = oneshot::channel();
+        let worker = Worker {
+            task: Task {
+                task_id: "test".into(),
+                goal: "verify".into(),
+                depends_on: vec![],
+                allowed_paths: vec![],
+                verify_commands: vec![
+                    "echo diagnostic >&2; exit 9".into(),
+                    "touch forbidden".into(),
+                ],
+            },
+            path,
+            log: dir.path().join("test.log"),
+            remaining: Arc::new(AtomicUsize::new(1)),
+            sender: Mutex::new(Some(tx)),
+            stopped: AtomicBool::new(false),
+        };
+        assert!(worker.step());
+        assert!(!worker.step());
+        assert!(
+            worker
+                .handle("write_file", json!({"path":"file","contents":"x"}))
+                .await
+                .is_err()
+        );
+        worker
+            .handle(
+                "report_result",
+                json!({"summary":"ok","risks":"","checks":[{"exit_code":0}]}),
+            )
+            .await?;
+        let report = rx.await?;
+        assert_eq!(report["checks"][0]["exit_code"], 9);
+        assert_eq!(report["checks"][0]["stderr"], "diagnostic\n");
+        assert_ne!(report["checks"][1]["exit_code"], 0);
+        assert!(!worker.path.join("forbidden").exists());
+        assert!(std::fs::read_to_string(&worker.log)?.contains("diagnostic"));
+        Ok(())
+    }
+}

@@ -668,6 +668,7 @@ pub struct GuardianInferenceProvider {
 /// Application configuration loaded from disk and merged with overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
+    pub(crate) swarm_worker: Option<Arc<crate::swarm::Worker>>,
     /// App-server-owned destination policy; other runtimes remain unmanaged.
     pub application_network_policy: codex_http_client::NetworkPolicy,
     /// Auth bootstrap routing installed by the app-server configuration owner.
@@ -4968,6 +4969,7 @@ impl Config {
             model_provider,
             guardian_model_provider: None,
             cwd: resolved_cwd,
+            swarm_worker: None,
             workspace_roots: workspace_roots.clone(),
             workspace_roots_explicit,
             startup_warnings,
