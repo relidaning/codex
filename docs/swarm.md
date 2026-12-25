@@ -1,11 +1,17 @@
 # Native swarm runs
 
-From a clean Git root in a trusted, full-access local Linux session, enter
+From a clean Git root in a trusted local Linux session, enter
 `/swarm <instruction>`. This opts the turn into automatic local commits and
 merges. Use a development branch. Codex needs Git with `merge-tree --write-tree`,
 a configured Git identity, and working unprivileged Bubblewrap at
 `/usr/bin/bwrap`. The selected multi-agent backend must use the v2 native
 runtime. The command does not switch the session's backend.
+
+With workspace-write permissions, use a regular checkout with a local
+`.git` directory. The parent requests write access to that directory once
+when needed for worktrees and local merges. Declining stops the run before
+workers start. Task writes remain subject to the workspace path restrictions.
+The swarm tools are exposed directly even for Code Mode Only models.
 
 The parent submits one graph through `run_swarm`. Specify narrow repository-relative
 paths, prerequisites, and independent checks. A sample tool input follows.

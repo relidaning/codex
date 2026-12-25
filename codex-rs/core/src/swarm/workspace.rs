@@ -10,7 +10,10 @@ use std::{
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
             "-c",

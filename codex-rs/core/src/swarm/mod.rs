@@ -214,6 +214,12 @@ impl CoreToolRuntime for Handler {
     }
 }
 impl ToolExecutor<ToolInvocation> for Handler {
+    // Swarm builds a restricted direct router with no code-mode exec wrapper.
+    // Model visibility still consults the model's preferred tool mode.
+    fn exposure(&self) -> codex_tools::ToolExposure {
+        codex_tools::ToolExposure::DirectModelOnly
+    }
+
     fn tool_name(&self) -> ToolName {
         ToolName::plain(self.0)
     }
@@ -296,10 +302,16 @@ mod tests {
     fn swarm_tool_schemas() {
         for name in [
             "run_swarm",
+            "list_swarm_files",
+            "update_progress",
             "report_result",
             "write_file",
             "inspect_workspace",
         ] {
+            assert_eq!(
+                Handler(name).exposure(),
+                codex_tools::ToolExposure::DirectModelOnly
+            );
             let ToolSpec::Function(spec) = Handler(name).spec() else {
                 panic!("expected function")
             };

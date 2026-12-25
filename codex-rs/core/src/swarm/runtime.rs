@@ -43,18 +43,66 @@ pub(super) fn local_root(
         !matches!(turn.session_source, SessionSource::SubAgent(_)),
         "swarm is root-only"
     );
-    ensure!(
-        turn.permission_profile()
-            .file_system_sandbox_policy()
-            .has_full_disk_write_access(),
-        "swarm requires a trusted full-access local session"
-    );
     let cwd = inv
         .step_context
         .environments
         .single_local_environment_cwd()
         .ok_or_else(|| anyhow::anyhow!("swarm requires one local environment"))?;
+    let policy = turn.permission_profile().file_system_sandbox_policy();
+    ensure!(
+        policy.has_full_disk_read_access()
+            && policy.can_write_local_path_with_cwd(cwd.as_path(), cwd.as_path())
+            && policy.can_write_local_path_with_cwd(&cwd.as_path().join(".swarm"), cwd.as_path()),
+        "swarm requires a readable local checkout and workspace-write access"
+    );
     Ok(cwd)
+}
+
+// A workspace-write session normally protects .git. Ask once through the
+// parent turn, before worktree creation, and never confer that grant on worker tools.
+async fn authorize_git(inv: &ToolInvocation, root: &std::path::Path) -> Result<()> {
+    let policy = inv
+        .step_context
+        .turn
+        .permission_profile()
+        .file_system_sandbox_policy();
+    if policy.has_full_disk_write_access() {
+        return Ok(());
+    }
+    let git = root.join(".git");
+    ensure!(
+        git.is_dir() && !git.is_symlink(),
+        "workspace-write swarm requires a regular Git checkout with a local .git directory"
+    );
+    if policy.can_write_local_path_with_cwd(&git, root) {
+        return Ok(());
+    }
+    let env = inv
+        .step_context
+        .environments
+        .single_local_environment()
+        .ok_or_else(|| anyhow::anyhow!("no local environment"))?;
+    let args = json!({
+        "reason":"Allow this swarm to create and remove detached worktrees and merge verified commits into the current local branch?",
+        "permissions":{"file_system":{"write":[git]}}
+    });
+    let request = crate::tools::handlers::PreparedPermissionRequest::parse(&args.to_string(), env)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let expected = request.permissions.clone();
+    let response = inv
+        .session
+        .request_permissions_for_environment(
+            &inv.step_context,
+            inv.call_id.to_string(),
+            request,
+            inv.cancellation_token.clone(),
+        )
+        .await;
+    ensure!(
+        response.is_some_and(|r| !r.strict_auto_review && r.permissions == expected),
+        "Git write approval was not granted. No workers started."
+    );
+    Ok(())
 }
 pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value> {
     let turn = &inv.step_context.turn;
@@ -71,12 +119,22 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
         std::path::Path::new("/usr/bin/bwrap").is_file(),
         "swarm requires Linux bubblewrap"
     );
+    let policy = turn.permission_profile().file_system_sandbox_policy();
+    for n in &nodes {
+        for path in &n.task.allowed_paths {
+            ensure!(
+                policy.can_write_local_path_with_cwd(&root.join(path), root),
+                "protected task path: {path}"
+            );
+        }
+    }
     let head = workspace::target(root)?;
     let marker = turn
         .extension_data
         .get::<Parent>()
         .ok_or_else(|| anyhow::anyhow!("missing /swarm"))?;
     ensure!(!marker.0.swap(true, Ordering::SeqCst), "one run per turn");
+    authorize_git(inv, root).await?;
     let parent = root.join(".swarm");
     ensure!(!parent.is_symlink(), "unsafe .swarm directory");
     fs::create_dir_all(&parent)?;
@@ -188,6 +246,20 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
                     }
                 };
                 let files = files.split_terminator('\0').collect::<Vec<_>>();
+                if files.iter().any(|path| {
+                    !policy.can_write_local_path_with_cwd(&root.join(path), root)
+                        || !n
+                            .task
+                            .allowed_paths
+                            .iter()
+                            .any(|allow| std::path::Path::new(path).starts_with(allow))
+                }) {
+                    n.report = json!({"error":"diff includes a protected or out-of-scope file"});
+                    n.transition(Failed)?;
+                    n.finished_ms = Some(now_ms());
+                    run.save(&nodes)?;
+                    continue;
+                }
                 report["modified_files"] = json!(files);
                 report["stat"] = json!(short(&stat, 1500));
                 n.report = report;

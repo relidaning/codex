@@ -4216,3 +4216,34 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
 #[path = "spec_plan_strict_third_party_tests.rs"]
 mod strict_third_party;
+
+#[tokio::test]
+async fn swarm_parent_tools_reach_code_mode_only_models() {
+    let (session, mut turn) = make_session_and_context().await;
+    turn.multi_agent_version = MultiAgentVersion::V2;
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).tool_mode = Some(ToolMode::CodeModeOnly);
+    });
+    turn.extension_data
+        .get_or_init(|| crate::swarm::Parent::from_prompt("/swarm test"));
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = super::build_tool_router(
+        &session,
+        &step.turn,
+        &step.settings.model_info,
+        &step.environments,
+        &step.mcp,
+        false,
+        &step.extension_data,
+        None,
+        &[],
+    )
+    .expect("swarm router");
+    let specs = router.model_visible_specs();
+    let mut names = specs
+        .iter()
+        .map(codex_tools::ToolSpec::name)
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, vec!["list_swarm_files", "run_swarm"]);
+}
