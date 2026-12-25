@@ -241,12 +241,14 @@ pub(crate) async fn run_turn(
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<String>> {
     if turn_context.config.swarm_worker.is_none()
-        && user_input_items(&input)
-            .any(|item| matches!(item, ResolvedUserInput::Text { text, .. } if text.starts_with("/swarm ")))
+        && let Some(text) = user_input_items(&input).find_map(|item| match item {
+            ResolvedUserInput::Text { text, .. } if text.starts_with("/swarm ") => Some(text),
+            _ => None,
+        })
     {
         turn_context
             .extension_data
-            .get_or_init(crate::swarm::Parent::default);
+            .get_or_init(|| crate::swarm::Parent::from_prompt(text));
     }
     let model_info = turn_context.capture_current_model_info();
     if !model_info.input_modalities.contains(&InputModality::Audio)

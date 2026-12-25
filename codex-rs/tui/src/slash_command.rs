@@ -145,7 +145,7 @@ impl SlashCommand {
                 "include current selection, open files, and other context from your IDE"
             }
             SlashCommand::Plan => "switch to Plan mode",
-            SlashCommand::Swarm => "plan and run isolated native workers",
+            SlashCommand::Swarm => "run isolated workers or open /swarm status",
             SlashCommand::Voice => "start or stop voice; use /voice settings to choose a voice",
             SlashCommand::Persistent => "enable persistent mode",
             SlashCommand::Goal => "set or view the goal for a long-running task",
@@ -284,7 +284,6 @@ impl SlashCommand {
             | SlashCommand::Import
             | SlashCommand::Review
             | SlashCommand::Plan
-            | SlashCommand::Swarm
             | SlashCommand::Cd
             | SlashCommand::Clear
             | SlashCommand::Logout
@@ -337,7 +336,7 @@ impl SlashCommand {
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
             SlashCommand::Dot => true,
-            SlashCommand::Agents | SlashCommand::MultiAgents => true,
+            SlashCommand::Swarm | SlashCommand::Agents | SlashCommand::MultiAgents => true,
             SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => true,
         }
     }
@@ -369,10 +368,10 @@ mod tests {
     use super::SlashCommand;
 
     #[test]
-    fn swarm_supports_inline_goals_only_while_idle() {
+    fn swarm_status_is_available_during_a_run() {
         assert_eq!("swarm".parse(), Ok(SlashCommand::Swarm));
         assert!(SlashCommand::Swarm.supports_inline_args());
-        assert!(!SlashCommand::Swarm.available_during_task());
+        assert!(SlashCommand::Swarm.available_during_task());
     }
 
     #[test]

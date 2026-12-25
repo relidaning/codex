@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::api::{AgentInput, AgentTarget, SpawnRequest};
 use crate::agent::types::{AgentMessage, MessageDeliveryMode};
 use crate::thread_spawn::{self, ThreadCreateRequest};
+use crate::turn_timing::now_unix_timestamp_ms as now_ms;
 use codex_protocol::protocol::SessionSource;
 use futures::stream::{FuturesUnordered, StreamExt};
 use graph::{Node, State::*};
@@ -12,6 +13,9 @@ use workspace::Tree;
 struct Run {
     dir: PathBuf,
     head: String,
+    limit: usize,
+    started_ms: i64,
+    finished_ms: Option<i64>,
     remaining: Arc<AtomicUsize>,
 }
 impl Run {
@@ -20,7 +24,7 @@ impl Run {
         fs::write(
             &tmp,
             serde_json::to_vec_pretty(
-                &json!({"head":self.head,"remaining_steps":self.remaining.load(Ordering::SeqCst),"tasks":nodes}),
+                &json!({"limit":self.limit,"started_ms":self.started_ms,"finished_ms":self.finished_ms,"head":self.head,"remaining_steps":self.remaining.load(Ordering::SeqCst),"tasks":nodes}),
             )?,
         )?;
         fs::rename(tmp, self.dir.join("state.json"))?;
@@ -86,7 +90,11 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
-    let id = uuid::Uuid::new_v4().simple().to_string();
+    let id = marker
+        .1
+        .unwrap_or_else(uuid::Uuid::new_v4)
+        .simple()
+        .to_string();
     let dir = parent.join(&id);
     fs::create_dir(&dir)?;
     #[cfg(unix)]
@@ -98,6 +106,9 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
     let mut run = Run {
         dir,
         head,
+        limit,
+        started_ms: now_ms(),
+        finished_ms: None,
         remaining: Arc::new(AtomicUsize::new(128)),
     };
     let mut active = FuturesUnordered::new();
@@ -130,8 +141,10 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
             });
             n.transition(Running)?;
             let name = format!("s{}_{}_{}", &id[..8], i, n.retries);
+            n.worker = Some(name.clone());
+            n.started_ms.get_or_insert_with(now_ms);
             let prompt = format!(
-                "Work only through your isolated tools. Call report_result when finished. Do not modify tests to bypass verification. Task: {}. Previous report: {}",
+                "Work only through your isolated tools. Call update_progress at meaningful milestones, then report_result when finished. Do not modify tests to bypass verification. Task: {}. Previous report: {}",
                 serde_json::to_string(&n.task)?,
                 n.report
             );
@@ -141,7 +154,14 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
             });
             run.save(&nodes)?;
         }
-        let Some((i, mut tree, outcome)) = active.next().await else {
+        let completed = tokio::select! {
+            result = active.next() => result,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                run.save(&nodes)?;
+                continue;
+            }
+        };
+        let Some((i, mut tree, outcome)) = completed else {
             break;
         };
         let n = &mut nodes[i];
@@ -193,8 +213,13 @@ pub(super) async fn run(inv: &ToolInvocation, tasks: Vec<Task>) -> Result<Value>
                 }
             }
         }
+        if nodes[i].state != ChangesRequested {
+            nodes[i].finished_ms = Some(now_ms());
+        }
         run.save(&nodes)?;
     }
+    run.finished_ms = Some(now_ms());
+    run.save(&nodes)?;
     let summaries = nodes
         .iter()
         .map(|n| {

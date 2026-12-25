@@ -20,7 +20,17 @@ use std::sync::{
 use tokio::sync::{Mutex, oneshot};
 
 #[derive(Default)]
-pub(crate) struct Parent(AtomicBool);
+pub(crate) struct Parent(AtomicBool, Option<uuid::Uuid>);
+
+impl Parent {
+    pub(crate) fn from_prompt(text: &str) -> Self {
+        let id = text
+            .strip_prefix("/swarm [run=")
+            .and_then(|s| s.split_once(']'))
+            .and_then(|(id, _)| uuid::Uuid::parse_str(id).ok());
+        Self(AtomicBool::new(false), id)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Worker {
@@ -113,12 +123,32 @@ impl Worker {
             "worker closed"
         );
         self.log(&json!({"tool":name,"input":args}))?;
+        let action = match name {
+            "write_file" => args["path"].as_str(),
+            "inspect_workspace" => args["command"].as_str(),
+            _ => None,
+        };
+        std::fs::write(
+            self.log.with_extension("activity"),
+            format!("{name} {}", short(action.unwrap_or_default(), 120)),
+        )?;
         let field = |k: &str| {
             args[k]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("missing {k}"))
         };
         let result = match name {
+            "update_progress" => {
+                let update = json!({
+                    "progress":short(field("progress")?,240),
+                    "decision":short(field("decision")?,240),
+                    "next":short(field("next")?,240)
+                });
+                let tmp = self.log.with_extension("tmp");
+                std::fs::write(&tmp, serde_json::to_vec(&update)?)?;
+                std::fs::rename(tmp, self.log.with_extension("progress"))?;
+                json!("updated")
+            }
             "inspect_workspace" => self.check(field("command")?).await?,
             "write_file" => {
                 workspace::write(
@@ -161,7 +191,12 @@ fn short(s: &str, n: usize) -> String {
 
 pub(crate) fn register(turn: &TurnContext, registry: &mut ToolRegistry) -> bool {
     if turn.config.swarm_worker.is_some() {
-        for name in ["inspect_workspace", "write_file", "report_result"] {
+        for name in [
+            "inspect_workspace",
+            "write_file",
+            "update_progress",
+            "report_result",
+        ] {
             registry.add(Handler(name));
         }
     } else if turn.extension_data.get::<Parent>().is_some() {
@@ -193,6 +228,10 @@ impl ToolExecutor<ToolInvocation> for Handler {
             "run_swarm" => (
                 "Submit one DAG of up to 32 worker tasks. Use unique alphanumeric IDs, narrow relative file paths (empty for read only), immutable independent verification shell commands, and prerequisite IDs. Checks run in a read-only Linux checkout with /usr, private /tmp, no network. Accepted tasks are committed automatically.",
                 json!({"tasks":{"type":"array","items":{"type":"object","properties":{"task_id":string,"goal":string,"allowed_paths":strings,"verify_commands":strings,"depends_on":strings},"required":["task_id","goal","allowed_paths","verify_commands","depends_on"],"additionalProperties":false}}}),
+            ),
+            "update_progress" => (
+                "Publish a short milestone, decision made, and next action to the user dashboard. Include only observable work and outcomes.",
+                json!({"progress":string,"decision":string,"next":string}),
             ),
             "inspect_workspace" => (
                 "Inspect the isolated read-only checkout with a short shell command.",

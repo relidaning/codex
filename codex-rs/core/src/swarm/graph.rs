@@ -41,6 +41,9 @@ pub(super) struct Node {
     pub state: State,
     pub retries: u8,
     pub report: Value,
+    pub worker: Option<String>,
+    pub started_ms: Option<i64>,
+    pub finished_ms: Option<i64>,
 }
 impl Node {
     pub fn transition(&mut self, next: State) -> Result<()> {
@@ -109,6 +112,9 @@ pub(super) fn plan(tasks: Vec<Task>) -> Result<Vec<Node>> {
             state: Pending,
             retries: 0,
             report: Value::Null,
+            worker: None,
+            started_ms: None,
+            finished_ms: None,
         })
         .collect())
 }

@@ -370,6 +370,12 @@ impl App {
         }
         let screen: Rect = screen_size.into();
         let (explorer, viewport) = self.project_explorer.split(screen);
+        self.chat_widget.refresh_swarm();
+        let (viewport, swarm_area) = if caller_inset.is_none() && !self.agents_overview_present() {
+            self.chat_widget.swarm.split(viewport)
+        } else {
+            (viewport, None)
+        };
         let workspace = &mut self.agents_overview.workspace;
         let fraction = workspace.motion.advance(
             workspace.is_open(),
@@ -910,6 +916,12 @@ impl App {
             if let Some(area) = explorer {
                 self.project_explorer.render(area, frame.buffer);
                 frame.cursor_position = None;
+            }
+            if let Some(area) = swarm_area {
+                self.chat_widget.swarm.paint(area, frame.buffer);
+                if self.chat_widget.swarm.focused {
+                    frame.cursor_position = None;
+                }
             }
             self.paint_centered_dialog(frame);
             if virtual_pet

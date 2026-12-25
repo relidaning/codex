@@ -1050,6 +1050,17 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(AppRunControl::Continue);
         }
+        // The focused dashboard owns Esc before transcript backtracking or turn cancellation.
+        if let TuiEvent::Key(key) = &event
+            && self.overlay.is_none()
+            && !self.agents_overview_present()
+            && !self.chat_widget.shortcut_overlay_visible()
+            && self.chat_widget.no_modal_or_popup_active()
+            && self.chat_widget.swarm.key(*key)
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(AppRunControl::Continue);
+        }
         self.observe_dot_input(tui, &event);
         let idle_draw = matches!(event, TuiEvent::Draw);
         if let TuiEvent::Key(key) = &event {
@@ -1814,7 +1825,9 @@ impl App {
             &mut self.agents_overview.rendered_full_screen,
             dashboard_visible,
         );
-        let width = self.inline_backdrop_width(screen_size.width);
+        self.chat_widget.refresh_swarm();
+        let (chat, swarm_area) = self.chat_widget.swarm.split(screen_size.into());
+        let width = self.inline_backdrop_width(chat.width);
         // Full-height inline overlays scroll history off screen without a terminal resize.
         // Rebuild it once when returning to a content-height chat viewport.
         let restoring_inline_viewport = !tui.is_alt_screen_active()
@@ -1829,9 +1842,9 @@ impl App {
         self.chat_widget.begin_steer_hint_draw();
         let mut rendered_area = Rect::default();
         let mut welcome = None;
-        let viewport = screen_size.width;
+        let viewport = chat.width;
         self.with_chat_widget_frame(viewport, width, |height, chat_widget, hint| {
-            let desired_height = if dashboard_visible {
+            let desired_height = if dashboard_visible || swarm_area.is_some() {
                 screen_size.height
             } else {
                 height
@@ -1842,7 +1855,11 @@ impl App {
                     ..frame.area()
                 };
                 rendered_area = area;
-                let widget_area = frame.area();
+                let widget_area = if swarm_area.is_some() {
+                    chat
+                } else {
+                    frame.area()
+                };
                 chat_widget.render(widget_area, frame.buffer);
                 if let Some((offer, gap)) = hint {
                     let mut row = gap.area.get();
@@ -1858,6 +1875,12 @@ impl App {
                     frame.set_cursor_position((x, y));
                 } else {
                     self.chat_widget.park_approval_cursor(frame, area);
+                }
+                if let Some(panel) = swarm_area {
+                    self.chat_widget.swarm.paint(panel, frame.buffer);
+                    if self.chat_widget.swarm.focused {
+                        frame.cursor_position = None;
+                    }
                 }
             })
         })?;

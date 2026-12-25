@@ -63,3 +63,32 @@ Failed or timed-out tasks retain a patch. If saving a patch fails, the
 checkout stays available for manual recovery. A process crash can leave a
 checkout listed by `git worktree list`. State is diagnostic and does not
 automatically resume a run.
+
+## Live dashboard
+
+Launch the custom executable with `./codex-rs/target/debug/codex --no-daemon`
+from the repository root. This keeps the TUI and scheduler on the same build.
+A shared stock daemon can otherwise process the instruction as ordinary chat.
+
+Submitting `/swarm <instruction>` opens a panel on the right and leaves the
+composer focused. At widths below 88 columns it stacks above the composer.
+A launch ID ties the view to that exact run while the parent plans. Use
+`/swarm status` to reopen and focus the view. In a fresh chat it finds the
+most recently updated run in the current repository.
+
+| Key | Action |
+| --- | --- |
+| F6 | Switch focus between chat and the panel |
+| ↑ / ↓ | Select a task or scroll the current view |
+| Enter | Inspect the selected worker, checks and diff statistics |
+| l | Show the latest 16 KiB of the selected log, newest entries first |
+| d | Show each task and its prerequisites |
+| ← / → | Change tasks without leaving a detail view |
+| Esc | Return to the list, then close the panel without stopping work |
+
+The panel reads task states, timestamps, concurrency and the shared step counter
+from the scheduler. The acceptance percentage counts only accepted tasks.
+Each task's elapsed time includes rework. The worker may publish a brief progress
+update, decision and next action with `update_progress`. These summaries are
+optional and separate from verification. The last tool is recorded directly
+by the runtime. The full execution log remains in the run directory.

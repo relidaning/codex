@@ -4639,3 +4639,15 @@ async fn owned_copy_guard_defers_queued_input_until_released() {
         assert!(chat.input_queue.queued_user_messages.is_empty());
     }
 }
+
+#[tokio::test]
+async fn swarm_opens_beside_chat_and_status_refocuses_it() {
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(None).await;
+    let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+    chat.dispatch_command_with_args(SlashCommand::Swarm, "Build a game".into(), Vec::new());
+    let (left, right) = chat.swarm.split(area);
+    assert_eq!(left.right(), right.expect("auto-open").x);
+    assert!(!chat.swarm.focused);
+    chat.dispatch_command_with_args(SlashCommand::Swarm, "status".into(), Vec::new());
+    assert!(chat.swarm.focused);
+}

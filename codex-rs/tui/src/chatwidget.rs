@@ -317,6 +317,7 @@ pub(crate) use interaction::KeyEventAction;
 mod skills;
 mod slash_command_args;
 mod slash_dispatch;
+mod swarm_panel;
 mod worktree_picker;
 use self::skills::collect_tool_mentions;
 use self::skills::find_app_mentions;
@@ -561,6 +562,7 @@ pub(crate) enum PendingCloudStatus {
 /// (which view gets Ctrl+C), while `ChatWidget` owns process-level decisions such as interrupting
 /// active work, arming the double-press quit shortcut, and requesting shutdown-first exit.
 pub(crate) struct ChatWidget {
+    pub(crate) swarm: swarm_panel::Dashboard,
     pub(crate) bidi_layout: bool,
     pub(crate) model_welcome: Option<crate::app::ModelWelcome>,
     pub(crate) empty_state_animation:

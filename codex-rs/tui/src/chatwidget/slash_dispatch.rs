@@ -475,7 +475,7 @@ impl ChatWidget {
             SlashCommand::Presets => {
                 self.open_quick_dial_menu();
             }
-            SlashCommand::Swarm => self.add_error_message("Usage: /swarm <instruction>".into()),
+            SlashCommand::Swarm => self.open_swarm_status(),
             SlashCommand::Plan => {
                 self.apply_plan_slash_command();
             }
@@ -1075,7 +1075,20 @@ impl ChatWidget {
                     Some(trimmed.to_string()),
                 );
             }
+            SlashCommand::Swarm if trimmed == "status" => self.open_swarm_status(),
             SlashCommand::Swarm if !trimmed.is_empty() => {
+                if self.is_user_turn_pending_or_running() || self.review.is_review_mode {
+                    self.add_error_message("Wait for the active turn or use /swarm status.".into());
+                    return;
+                }
+                if self
+                    .remote_connection
+                    .as_ref()
+                    .is_some_and(|c| c.is_local_daemon)
+                {
+                    self.add_error_message("The shared daemon may bypass swarm scheduling. Restart this local build with --no-daemon, then retry /swarm.".into());
+                    return;
+                }
                 let mut message = self.prepared_inline_user_message(
                     args,
                     text_elements,
@@ -1084,7 +1097,11 @@ impl ChatWidget {
                     mention_bindings,
                     source,
                 );
-                message.prepend_prefix("/swarm Plan the dependency graph and call run_swarm once. Report accepted and blocked work. Goal: ");
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                self.swarm
+                    .start(self.session_cwd().to_path_buf().join(".swarm").join(&id));
+                message.prepend_prefix(&format!("/swarm [run={id}] Plan the dependency graph and call run_swarm once. Report accepted and blocked work. Goal: "));
+                self.request_redraw();
                 self.submit_user_message(message);
             }
             SlashCommand::Plan if !trimmed.is_empty() => {
