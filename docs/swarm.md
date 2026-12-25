@@ -84,13 +84,21 @@ most recently updated run in the current repository.
 
 | Key | Action |
 | --- | --- |
+| F7 | Hide or restore the dashboard from chat or the panel |
 | F6 | Switch focus between chat and the panel |
 | ↑ / ↓ | Select a task or scroll the current view |
 | Enter | Inspect the selected worker, checks and diff statistics |
-| l | Show the latest 16 KiB of the selected log, newest entries first |
+| l | Browse tool events from the latest 256 KiB of the selected log, newest first, with exit codes and output excerpts |
+| t | Show the execution timeline |
 | d | Show each task and its prerequisites |
 | ← / → | Change tasks without leaving a detail view |
 | Esc | Return to the list, then close the panel without stopping work |
+
+Use `/swarm hide` to hide the dashboard and `/swarm timeline` to open the chart directly.
+Each row uses the same time axis. `█` marks solo work, `▓` marks overlap and `·` marks idle time.
+Peak counts simultaneous tasks. Parallel time counts each interval with at least
+two active tasks once. The scheduler measures task windows including checks and
+rework, so overlap does not measure simultaneous model calls.
 
 The panel reads task states, timestamps, concurrency and the shared step counter
 from the scheduler. The acceptance percentage counts only accepted tasks.

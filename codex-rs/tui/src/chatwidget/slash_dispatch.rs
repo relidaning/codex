@@ -1075,6 +1075,11 @@ impl ChatWidget {
                     Some(trimmed.to_string()),
                 );
             }
+            SlashCommand::Swarm if trimmed == "hide" => {
+                self.swarm.hide();
+                self.request_redraw();
+            }
+            SlashCommand::Swarm if trimmed == "timeline" => self.open_swarm_timeline(),
             SlashCommand::Swarm if trimmed == "status" => self.open_swarm_status(),
             SlashCommand::Swarm if !trimmed.is_empty() => {
                 if self.is_user_turn_pending_or_running() || self.review.is_review_mode {

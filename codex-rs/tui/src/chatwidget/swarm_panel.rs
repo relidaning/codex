@@ -1,4 +1,6 @@
 //! A read-only view of the scheduler's atomic snapshots. Do not infer acceptance from tool logs.
+mod logs;
+mod timeline;
 use super::ChatWidget;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
@@ -15,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use timeline::Timeline;
 
 #[derive(Default, PartialEq, Copy, Clone)]
 enum Page {
@@ -23,6 +26,7 @@ enum Page {
     Details,
     Logs,
     Graph,
+    Timeline,
 }
 
 #[derive(Default)]
@@ -68,12 +72,21 @@ fn tail(path: &Path) -> Option<String> {
         return None;
     }
     let mut f = fs::File::open(path).ok()?;
-    let at = f.metadata().ok()?.len().saturating_sub(16384);
+    let at = f.metadata().ok()?.len().saturating_sub(262144);
     f.seek(SeekFrom::Start(at)).ok()?;
     let mut bytes = Vec::new();
-    f.take(16384).read_to_end(&mut bytes).ok()?;
+    f.take(262144).read_to_end(&mut bytes).ok()?;
+    let bytes = if at > 0 {
+        bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| &bytes[i + 1..])
+            .unwrap_or_default()
+    } else {
+        &bytes[..]
+    };
     Some(
-        String::from_utf8_lossy(&bytes)
+        String::from_utf8_lossy(bytes)
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')
             .collect(),
@@ -81,6 +94,13 @@ fn tail(path: &Path) -> Option<String> {
 }
 
 impl ChatWidget {
+    pub(super) fn open_swarm_timeline(&mut self) {
+        self.open_swarm_status();
+        if self.swarm.open {
+            self.swarm.page = Page::Timeline;
+            self.swarm.scroll = 0;
+        }
+    }
     pub(super) fn open_swarm_status(&mut self) {
         let root = self.session_cwd().to_path_buf().join(".swarm");
         if !self
@@ -117,6 +137,8 @@ impl ChatWidget {
             };
             self.swarm.start(dir);
         }
+        self.swarm.page = Page::Tasks;
+        self.swarm.scroll = 0;
         self.swarm.open = true;
         self.swarm.focused = true;
         self.swarm.next_poll = None;
@@ -247,7 +269,24 @@ impl Dashboard {
             )
         }
     }
+    pub(super) fn hide(&mut self) {
+        self.open = false;
+        self.focused = false;
+    }
     pub(crate) fn key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::F(7)
+            && key.kind == KeyEventKind::Press
+            && key.modifiers.is_empty()
+            && self.dir.is_some()
+        {
+            if self.open {
+                self.hide()
+            } else {
+                self.open = true;
+                self.next_poll = None;
+            }
+            return true;
+        }
         if !self.open || key.kind == KeyEventKind::Release || !key.modifiers.is_empty() {
             return false;
         }
@@ -268,6 +307,7 @@ impl Dashboard {
             KeyCode::Enter => self.page = Page::Details,
             KeyCode::Char('l') => self.page = Page::Logs,
             KeyCode::Char('d') => self.page = Page::Graph,
+            KeyCode::Char('t') => self.page = Page::Timeline,
             KeyCode::Up if self.page == Page::Tasks => {
                 self.selected = self.selected.saturating_sub(1)
             }
@@ -298,9 +338,9 @@ impl Dashboard {
             Color::DarkGray
         };
         let title = if self.focused {
-            " SWARM · focused "
+            " SWARM · F7 hide · F6 chat "
         } else {
-            " SWARM · F6 focus "
+            " SWARM · F7 hide · F6 focus "
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -313,12 +353,12 @@ impl Dashboard {
         }
         let footer = if self.focused {
             if self.page == Page::Tasks {
-                "↑↓ pick  ↵ view  l log  d DAG  Esc ×"
+                "↑↓ pick  ↵ info  l logs  t time  d DAG"
             } else {
                 "↑↓ scroll  ←→ task  Esc back"
             }
         } else {
-            "F6 focus · /swarm status"
+            "F6 then t timing · ↵ info · l logs"
         };
         Line::from(footer).dim().render(
             Rect {
@@ -371,7 +411,9 @@ impl Dashboard {
         ];
         let task = &tasks[self.selected];
         let id = text(&task["task_id"]);
+        let timeline = Timeline::new(tasks, now);
         if self.page == Page::Tasks {
+            lines.push(timeline.summary());
             let visible = (body.height as usize).saturating_sub(9).clamp(1, 10);
             let first = (self.selected + 1).saturating_sub(visible);
             for (i, t) in tasks.iter().enumerate().skip(first).take(visible) {
@@ -414,44 +456,121 @@ impl Dashboard {
                     )));
                 }
             }
+            Page::Timeline => {
+                lines.push(Line::from("Execution timeline").cyan().bold());
+                lines.extend(timeline.lines(
+                    tasks,
+                    &self.state["started_ms"],
+                    now,
+                    inner.width as usize,
+                    self.selected,
+                ));
+            }
             Page::Logs => {
-                lines.push(Line::from(format!("{id} · recent log")).cyan());
-                if self.logs.is_empty() {
+                lines.push(Line::from(format!("{id} · activity · newest first")).cyan());
+                let events = logs::events(&self.logs);
+                if events.is_empty() {
                     lines.push(Line::from("No tool activity yet."))
                 }
-                for row in self.logs.lines().rev() {
-                    lines.push(Line::from(row.to_owned()));
-                }
+                lines.extend(events);
             }
-            _ => {
+            Page::Tasks => {
                 let worker = text(&task["worker"]);
                 lines.push(Line::from(format!("{id} · {worker}")).bold().cyan());
+                let brief = if task["state"] == "RUNNING" {
+                    text(&self.progress["progress"])
+                } else {
+                    text(&task["report"]["summary"])
+                };
+                let brief = if brief.is_empty() {
+                    text(&task["goal"])
+                } else {
+                    brief
+                };
+                lines.push(Line::from(
+                    brief
+                        .chars()
+                        .take(inner.width as usize * 2)
+                        .collect::<String>(),
+                ));
+                if task["state"] == "RUNNING" && !self.activity.is_empty() {
+                    lines.push(Line::from(self.activity.clone()).dim());
+                }
+            }
+            Page::Details => {
+                let report = &task["report"];
+                let list = |v: &Value| {
+                    v.as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                lines.push(
+                    Line::from(format!("{id} · {}", text(&task["state"])))
+                        .cyan()
+                        .bold(),
+                );
+                lines.push(Line::from(format!(
+                    "Worker {} · retries {}",
+                    text(&task["worker"]),
+                    task["retries"].as_u64().unwrap_or(0)
+                )));
+                let deps = list(&task["depends_on"]);
+                if !deps.is_empty() {
+                    lines.push(Line::from(format!("After  {deps}")));
+                }
                 for (label, value) in [
-                    ("Goal", text(&task["goal"])),
-                    ("Progress", text(&self.progress["progress"])),
-                    ("Decision", text(&self.progress["decision"])),
+                    ("Error", text(&report["error"])),
+                    ("Files changed", list(&report["modified_files"])),
+                    ("Commit", text(&report["ref"])),
+                    ("Allowed paths", list(&task["allowed_paths"])),
                     ("Last tool", self.activity.clone()),
-                    ("Next", text(&self.progress["next"])),
-                    ("Result", text(&task["report"]["summary"])),
-                    ("Error", text(&task["report"]["error"])),
-                    ("Risks", text(&task["report"]["risks"])),
+                    ("Decision", text(&self.progress["decision"])),
+                    (
+                        "Next",
+                        if task["state"] == "RUNNING" {
+                            text(&self.progress["next"])
+                        } else {
+                            String::new()
+                        },
+                    ),
                 ] {
                     if !value.is_empty() {
                         lines.push(Line::from(format!("{label}  {value}")));
                     }
                 }
-                if self.page == Page::Details {
-                    if let Some(checks) = task["report"]["checks"].as_array() {
-                        for check in checks {
-                            lines.push(Line::from(format!(
-                                "Exit {} · {}",
-                                check["exit_code"],
-                                text(&check["command"])
-                            )));
-                        }
+                lines.push(Line::from("Verification").cyan().bold());
+                if let Some(checks) = report["checks"].as_array() {
+                    for check in checks {
+                        let line = Line::from(format!(
+                            "Exit {} · {}",
+                            check["exit_code"],
+                            text(&check["command"])
+                        ));
+                        lines.push(if check["exit_code"] == 0 {
+                            line.green()
+                        } else {
+                            line.red()
+                        });
                     }
-                    for row in task["report"]["stat"].as_str().unwrap_or_default().lines() {
-                        lines.push(Line::from(row.to_owned()));
+                } else {
+                    for cmd in task["verify_commands"].as_array().into_iter().flatten() {
+                        lines.push(Line::from(format!("Pending  {}", text(cmd))).dim());
+                    }
+                }
+                for row in report["stat"].as_str().unwrap_or_default().lines() {
+                    lines.push(Line::from(row.to_owned()).dim());
+                }
+                for (label, value) in [
+                    ("Result", &report["summary"]),
+                    ("Risks", &report["risks"]),
+                    ("Goal", &task["goal"]),
+                ] {
+                    if let Some(value) = value.as_str().filter(|s| !s.is_empty()) {
+                        lines.push(Line::from(label).cyan().bold());
+                        lines.push(Line::from(value.to_owned()));
                     }
                 }
             }
@@ -489,12 +608,17 @@ mod tests {
         assert_eq!(side.x, chat.right());
         assert_eq!(side.right(), full.right());
         assert!(!panel.focused);
+        let toggle = KeyEvent::new(KeyCode::F(7), crossterm::event::KeyModifiers::NONE);
+        assert!(panel.key(toggle));
+        assert_eq!(panel.split(full), (full, None));
+        assert!(panel.key(toggle));
+        assert!(panel.split(full).1.is_some());
         panel.refresh(true);
         assert!(screen(&panel, side).contains("Planning"));
         fs::create_dir_all(dir.join("logs"))?;
         let state = json!({"limit":3,"remaining_steps":119,"tasks":[
             {"task_id":"a","goal":"first","state":"ACCEPTED","depends_on":[]},
-            {"task_id":"b","goal":"second","state":"RUNNING","depends_on":["a"],"worker":"worker_2"}]});
+            {"task_id":"b","goal":"second","started_ms":1000,"verify_commands":["check example"],"state":"RUNNING","depends_on":["a"],"worker":"worker_2"}]});
         fs::write(dir.join("state.json"), state.to_string())?;
         fs::write(dir.join("logs/b.progress"), r#"{"progress":"testing"}"#)?;
         fs::write(dir.join("logs/b.log"), "verified output")?;
@@ -515,6 +639,9 @@ mod tests {
         ] {
             assert!(shown.contains(expected), "{shown}");
         }
+        assert!(!shown.contains("check example"));
+        panel.key(key(KeyCode::Enter));
+        assert!(screen(&panel, side).contains("check example"));
         panel.key(key(KeyCode::Char('d')));
         assert!(screen(&panel, side).contains("a → b"));
         panel.key(key(KeyCode::Char('l')));
