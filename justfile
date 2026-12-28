@@ -17,6 +17,10 @@ alias c := codex
 codex *args:
     cargo run --bin codex -- {args}
 
+# Build an optimized local CLI in target/release with debug info stripped.
+build-local:
+    cargo build --locked --release -p codex-cli --bin codex --config "profile.release.strip='debuginfo'"
+
 # `codex exec`
 exec *args:
     cargo run --bin codex -- exec {args}
