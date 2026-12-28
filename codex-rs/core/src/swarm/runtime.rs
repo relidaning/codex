@@ -21,12 +21,29 @@ struct Run {
 impl Run {
     fn save(&self, nodes: &[Node]) -> Result<()> {
         let tmp = self.dir.join("state.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(
-                &json!({"limit":self.limit,"started_ms":self.started_ms,"finished_ms":self.finished_ms,"head":self.head,"remaining_steps":self.remaining.load(Ordering::SeqCst),"tasks":nodes}),
-            )?,
+        #[derive(serde::Serialize)]
+        struct Snapshot<'a> {
+            limit: usize,
+            started_ms: i64,
+            finished_ms: Option<i64>,
+            head: &'a str,
+            remaining_steps: usize,
+            tasks: &'a [Node],
+        }
+        let mut writer = std::io::BufWriter::new(fs::File::create(&tmp)?);
+        serde_json::to_writer_pretty(
+            &mut writer,
+            &Snapshot {
+                limit: self.limit,
+                started_ms: self.started_ms,
+                finished_ms: self.finished_ms,
+                head: &self.head,
+                remaining_steps: self.remaining.load(Ordering::SeqCst),
+                tasks: nodes,
+            },
         )?;
+        writer.flush()?;
+        drop(writer);
         fs::rename(tmp, self.dir.join("state.json"))?;
         Ok(())
     }
@@ -368,6 +385,12 @@ async fn attempt(
                 }
             }
         }
+        // One-shot workers have no follow-up work after reporting. Keep the
+        // normal subscriber and busy checks, and respect shorter user delays.
+        settings.config.thread_unload_delay = settings
+            .config
+            .thread_unload_delay
+            .min(Duration::from_secs(2));
         settings.config.swarm_worker = Some(worker.clone());
         let (agent, _) = control
             .spawn(SpawnRequest {

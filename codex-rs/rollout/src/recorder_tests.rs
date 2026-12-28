@@ -38,6 +38,39 @@ use std::time::Duration;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[tokio::test]
+async fn large_rollout_lines_round_trip_across_buffer_boundaries() -> std::io::Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("large.jsonl");
+    let mut writer = JsonlWriter {
+        file: tokio::fs::File::create(&path).await?,
+    };
+    let mut item = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+        file_environment: None,
+        moderation: None,
+        message: "🦀\n".repeat(200_000),
+        phase: None,
+        memory_citation: None,
+        delivery: None,
+        questions: None,
+    }));
+    for ordinal in 1..=2 {
+        writer.write_rollout_item(&mut item, Some(ordinal)).await?;
+    }
+    let raw = fs::read_to_string(path)?;
+    assert!(raw.ends_with('\n'));
+    assert_eq!(raw.lines().count(), 2);
+    for (index, line) in raw.lines().enumerate() {
+        let decoded = crate::parse_rollout_line(line)?;
+        assert_eq!(decoded.ordinal, Some(index as u64 + 1));
+        assert_eq!(
+            serde_json::to_value(decoded.item)?,
+            serde_json::to_value(&item)?
+        );
+    }
+    Ok(())
+}
+
 fn test_config(codex_home: &Path) -> RolloutConfig {
     RolloutConfig {
         codex_home: codex_home.to_path_buf(),

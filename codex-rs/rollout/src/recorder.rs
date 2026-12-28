@@ -2352,6 +2352,10 @@ impl JsonlWriter {
                 })?
             };
         json.push('\n');
+        // Tokio keeps the largest staging buffer on each open file. Bound that
+        // per-thread cost even when a single tool result spans several MiB.
+        // write_all still persists the complete line before the existing flush.
+        self.file.set_max_buf_size(256 * 1024);
         self.file.write_all(json.as_bytes()).await?;
         self.file.flush().await?;
         Ok(())

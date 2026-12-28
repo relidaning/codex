@@ -80,7 +80,8 @@ use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_bytes_for_tokens;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::approx_tokens_from_byte_count_i64;
-use codex_utils_output_truncation::truncate_function_output_payload;
+use codex_utils_output_truncation::truncate_function_output_items_with_policy;
+use codex_utils_output_truncation::truncate_text;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_string::serialized_json_bytes;
 use image::ImageReader;
@@ -120,6 +121,76 @@ impl LiveGuardianEvidenceChanges {
         if let Some(evidence) = self.0.upgrade() {
             evidence.changes.notify();
         }
+    }
+}
+
+// Build only the bounded history copy. The caller still owns the original rollout
+// payload, which can be much larger than the model's tool output budget.
+fn history_item(
+    item: &ResponseItem,
+    metadata: Option<&CodexHarnessMetadata>,
+    policy: TruncationPolicy,
+) -> ResponseItem {
+    use codex_protocol::models::FunctionCallOutputPayload;
+    if metadata.is_some_and(|m| m.tool_audio_budget_applied) {
+        return item.clone();
+    }
+    let bounded = |output: &FunctionCallOutputPayload| {
+        // An explicit limit already includes serialization overhead.
+        let policy = metadata
+            .and_then(|m| m.history_truncation_token_limit)
+            .map(TruncationPolicy::Tokens)
+            .unwrap_or_else(|| with_serialization_allowance(policy));
+        FunctionCallOutputPayload {
+            success: output.success,
+            body: match &output.body {
+                FunctionCallOutputBody::Text(text) => {
+                    FunctionCallOutputBody::Text(truncate_text(text, policy))
+                }
+                FunctionCallOutputBody::ContentItems(items) => {
+                    FunctionCallOutputBody::ContentItems(
+                        truncate_function_output_items_with_policy(
+                            items,
+                            policy,
+                            estimate_tool_audio_tokens,
+                        ),
+                    )
+                }
+            },
+        }
+    };
+    match item {
+        ResponseItem::FunctionCallOutput {
+            id,
+            call_id,
+            name,
+            namespace,
+            output,
+            internal_chat_message_metadata_passthrough,
+        } => ResponseItem::FunctionCallOutput {
+            id: id.clone(),
+            call_id: call_id.clone(),
+            name: name.clone(),
+            namespace: namespace.clone(),
+            output: bounded(output),
+            internal_chat_message_metadata_passthrough: internal_chat_message_metadata_passthrough
+                .clone(),
+        },
+        ResponseItem::CustomToolCallOutput {
+            id,
+            call_id,
+            name,
+            output,
+            internal_chat_message_metadata_passthrough,
+        } => ResponseItem::CustomToolCallOutput {
+            id: id.clone(),
+            call_id: call_id.clone(),
+            name: name.clone(),
+            output: bounded(output),
+            internal_chat_message_metadata_passthrough: internal_chat_message_metadata_passthrough
+                .clone(),
+        },
+        _ => item.clone(),
     }
 }
 
@@ -904,21 +975,10 @@ impl ContextManager {
             return None;
         }
         let mut processed = ResponseItemEnvelope {
-            item: item.clone(),
+            item: history_item(item, metadata, policy),
             metadata: metadata.cloned(),
         };
         self.sampling.record(&mut processed);
-        if let ResponseItem::FunctionCallOutput { output, .. }
-        | ResponseItem::CustomToolCallOutput { output, .. } = &mut processed.item
-            && !metadata.is_some_and(|metadata| metadata.tool_audio_budget_applied)
-        {
-            // The override already includes the tool's serialization allowance.
-            let policy = metadata
-                .and_then(|metadata| metadata.history_truncation_token_limit)
-                .map(TruncationPolicy::Tokens)
-                .unwrap_or_else(|| with_serialization_allowance(policy));
-            truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
-        }
         if let Some(review_history) = &mut self.review_history
             && !is_guardian_context_message(item)
         {

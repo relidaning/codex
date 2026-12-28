@@ -78,7 +78,7 @@ impl Worker {
                 process.args(["--ro-bind", path, path]);
             }
         }
-        let out = process
+        let mut child = process
             .args([
                 "--dev",
                 "/dev",
@@ -106,11 +106,21 @@ impl Worker {
                 "-c",
                 cmd,
             ])
-            .output()
-            .await?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let code = out.status.code().unwrap_or(-1);
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing stderr"))?;
+        let (stdout, stderr, status) =
+            tokio::try_join!(read_check_log(stdout), read_check_log(stderr), child.wait())?;
+        let code = status.code().unwrap_or(-1);
         self.log(&json!({"command":cmd,"exit_code":code,"stdout":stdout,"stderr":stderr}))?;
         Ok(
             json!({"command":cmd,"exit_code":code,"stdout":short(&stdout,800),"stderr":short(&stderr,800)}),
@@ -185,6 +195,21 @@ impl Worker {
         Ok(result)
     }
 }
+// Keep draining both pipes after the log limit so a noisy check cannot block
+// the worker or change its exit status by receiving SIGPIPE.
+async fn read_check_log(mut stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: u64 = 64 * 1024;
+    let mut bytes = Vec::new();
+    (&mut stream).take(LIMIT).read_to_end(&mut bytes).await?;
+    let omitted = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if omitted > 0 {
+        text.push_str(&format!("\n[{omitted} bytes omitted]"));
+    }
+    Ok(text)
+}
+
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -275,7 +300,7 @@ impl ToolExecutor<ToolInvocation> for Handler {
                 let ToolPayload::Function { arguments } = &inv.payload else {
                     anyhow::bail!("expected function")
                 };
-                let args: Value = serde_json::from_str(arguments)?;
+                let mut args: Value = serde_json::from_str(arguments)?;
                 if let Some(worker) = &inv.step_context.turn.config.swarm_worker {
                     worker.handle(self.0, args).await
                 } else if self.0 == "list_swarm_files" {
@@ -283,7 +308,13 @@ impl ToolExecutor<ToolInvocation> for Handler {
                     let filter = args["contains"].as_str().unwrap_or_default();
                     workspace::tracked_paths(root.as_path(), filter)
                 } else {
-                    runtime::run(&inv, serde_json::from_value(args["tasks"].clone())?).await
+                    runtime::run(
+                        &inv,
+                        serde_json::from_value(
+                            args.get_mut("tasks").map(Value::take).unwrap_or_default(),
+                        )?,
+                    )
+                    .await
                 }
             }
             .await;
@@ -297,6 +328,19 @@ impl ToolExecutor<ToolInvocation> for Handler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn noisy_check_drains_and_bounds_logs() {
+        let bytes = vec![b'x'; 1024 * 1024];
+        let mut stream = bytes.as_slice();
+        let log = read_check_log(&mut stream).await.unwrap();
+        assert!(stream.is_empty());
+        assert_eq!(
+            log,
+            format!("{}\n[983040 bytes omitted]", "x".repeat(65536))
+        );
+        assert_eq!(read_check_log(&b"ok"[..]).await.unwrap(), "ok");
+    }
 
     #[test]
     fn swarm_tool_schemas() {
