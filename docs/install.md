@@ -49,6 +49,21 @@ just test
 # time and `target/` disk usage by compiling additional feature combinations.
 ```
 
+### Optimized local CLI build
+
+Use the Rust toolchain pinned in `codex-rs/rust-toolchain.toml`, `just`, Python 3, and native build tools. On Ubuntu, CI installs `build-essential`, `pkg-config`, `libcap-dev`, and `libasound2-dev`.
+
+From the repository root, build the CLI and check that the binary at its default path prints its version.
+
+```bash
+just build-local
+./codex-rs/target/release/codex --version
+```
+
+The recipe builds only the `codex` binary from `codex-cli` and its dependencies. Cargo's `--locked` flag requires the dependency versions in `codex-rs/Cargo.lock` and fails if the lockfile is missing or needs updating.
+
+The release profile uses thin LTO and four codegen units. Optimization can take longer than a development build. This recipe strips debug information to reduce binary size, so backtraces may lack source locations. Use `cargo build` in `codex-rs` for routine debugging.
+
 ## Tracing / verbose logging
 
 Codex is written in Rust, so it honors the `RUST_LOG` environment variable to configure its logging behavior.
