@@ -75,7 +75,9 @@ just build-local-host
 
 This recipe keeps release optimization, disables cross-crate LTO, uses 16 codegen units and omits debug information for the helper build. These overrides leave the CLI build settings unchanged.
 
-If Cargo cannot fetch the V8 inputs, set `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` to absolute paths to the matching native archive and Rust bindings. Choose the sandboxed pair for your target from the [Codex V8 release](../third_party/v8/README.md) matching the `v8` version in `codex-rs/Cargo.lock`. Verify both downloads against the matching checksum file in `third_party/v8/` before rebuilding.
+The helper recipe needs Python 3.11+ and curl for the first download. It selects the sandboxed V8 archive and Rust bindings for the Rust host or `CARGO_BUILD_TARGET` using the version in `codex-rs/Cargo.lock`. Before starting Cargo it checks both files against the SHA-256 manifest in `third_party/v8/`, including on cache hits. If verification fails, check the inputs or remove the affected file from `.cache/local-v8/<version>/` and retry.
+
+For offline builds, set `CARGO_NET_OFFLINE=true` with Cargo dependencies and both V8 files cached. Alternatively, supply both `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` as absolute paths to the original **compressed** archive and matching `.rs` file from the [Codex V8 release](../third_party/v8/README.md). The manifest covers the downloaded archive before decompression.
 
 For a standalone installation, back up the existing helper and place the release helper beside the `codex` executable that runs the app server. The next helper process will use the new build. If the server is shared, wait for active sessions to finish before restarting it.
 

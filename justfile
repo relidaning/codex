@@ -23,7 +23,7 @@ build-local:
 
 # Build the optimized Code Mode helper separately for an existing local CLI.
 build-local-host:
-    cargo build --locked --release -p codex-code-mode-host --bin codex-code-mode-host --config "profile.release.lto=false" --config "profile.release.debug=0" --config "profile.release.codegen-units=16" --config "profile.release.strip='debuginfo'"
+    {{python}} ../.github/scripts/rusty_v8_bazel.py build-local-host
 
 # `codex exec`
 exec *args:

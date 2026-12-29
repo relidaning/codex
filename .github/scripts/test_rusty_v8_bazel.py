@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import textwrap
 import unittest
 from os import environ
@@ -14,6 +15,48 @@ import rusty_v8_module_bazel
 
 
 class RustyV8BazelTest(unittest.TestCase):
+    @patch.dict(environ, {"CARGO_NET_OFFLINE": "true"}, clear=True)
+    def test_verified_local_pair(self) -> None:
+        target = "x86_64-unknown-linux-gnu"
+        archive = f"librusty_v8_ptrcomp_sandbox_release_{target}.a.gz"
+        binding = f"src_binding_ptrcomp_sandbox_release_{target}.rs"
+        pins = {
+            name: hashlib.sha256(name.encode()).hexdigest()
+            for name in (archive, binding)
+        }
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(rusty_v8_bazel, "parse_checksum_manifest", return_value=pins),
+            patch.object(rusty_v8_bazel.subprocess, "run") as run,
+        ):
+            root = Path(tmp)
+            cache = root / "cache"
+            verify = rusty_v8_bazel.verified_v8_env
+            error = rusty_v8_module_bazel.RustyV8ChecksumError
+            with self.assertRaisesRegex(error, "Missing offline"):
+                verify(target, cache)
+            with self.assertRaisesRegex(error, "No pinned"):
+                verify("unsupported", cache)
+            environ["RUSTY_V8_ARCHIVE"] = str(root / archive)
+            with self.assertRaisesRegex(error, "both V8 inputs"):
+                verify(target, cache)
+            environ["RUSTY_V8_SRC_BINDING_PATH"] = str(root / binding)
+            for name in (archive, binding):
+                (root / name).write_text(name)
+            for name in (archive, binding):
+                (root / name).write_text("incorrect")
+                with self.assertRaisesRegex(error, "SHA-256 mismatch"):
+                    verify(target, cache)
+                (root / name).write_text(name)
+            inputs = verify(target, cache)
+            self.assertEqual(inputs["RUSTY_V8_ARCHIVE_SHA256"], pins[archive])
+            del environ["RUSTY_V8_ARCHIVE"], environ["RUSTY_V8_SRC_BINDING_PATH"]
+            self.assertEqual(verify(target, cache), inputs)
+            Path(inputs["RUSTY_V8_SRC_BINDING_PATH"]).write_text("incorrect")
+            with self.assertRaisesRegex(error, "SHA-256 mismatch"):
+                verify(target, cache)
+            run.assert_not_called()
+
     def test_consumer_selectors_track_resolved_crate_version(self) -> None:
         build_bazel = (
             rusty_v8_bazel.ROOT / "third_party" / "v8" / "BUILD.bazel"
@@ -108,7 +151,6 @@ class RustyV8BazelTest(unittest.TestCase):
             "librusty_v8_release_x86_64-unknown-linux-musl.a.gz",
             rusty_v8_bazel.staged_archive_name(
                 "x86_64-unknown-linux-musl",
-                Path("libv8.a"),
                 rusty_v8_bazel.RELEASE_ARTIFACT_PROFILE,
             ),
         )
@@ -116,7 +158,6 @@ class RustyV8BazelTest(unittest.TestCase):
             "rusty_v8_ptrcomp_sandbox_release_x86_64-pc-windows-msvc.lib.gz",
             rusty_v8_bazel.staged_archive_name(
                 "x86_64-pc-windows-msvc",
-                Path("v8.a"),
                 rusty_v8_bazel.SANDBOX_ARTIFACT_PROFILE,
             ),
         )

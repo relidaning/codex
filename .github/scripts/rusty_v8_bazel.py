@@ -5,21 +5,23 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from run_bazel import bazel_command
 from rusty_v8_module_bazel import (
     RustyV8ChecksumError,
     check_module_bazel,
+    parse_checksum_manifest,
     rusty_v8_http_file_versions,
     update_module_bazel,
 )
-
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_BAZEL = ROOT / "MODULE.bazel"
@@ -189,7 +191,7 @@ def command_manifest_path(manifest: Path | None, version: str) -> Path:
     return ROOT / manifest
 
 
-def staged_archive_name(target: str, source_path: Path, artifact_profile: str) -> str:
+def staged_archive_name(target: str, artifact_profile: str) -> str:
     if target.endswith("-pc-windows-msvc"):
         return f"rusty_v8_{artifact_profile}_{target}.lib.gz"
     return f"librusty_v8_{artifact_profile}_{target}.a.gz"
@@ -218,20 +220,21 @@ def stage_artifacts(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact_profile = SANDBOX_ARTIFACT_PROFILE if sandbox else RELEASE_ARTIFACT_PROFILE
-    staged_library = output_dir / staged_archive_name(
-        target, lib_path, artifact_profile
-    )
+    staged_library = output_dir / staged_archive_name(target, artifact_profile)
     staged_binding = output_dir / staged_binding_name(target, artifact_profile)
 
-    with lib_path.open("rb") as src, staged_library.open("wb") as dst:
-        with gzip.GzipFile(
+    with (
+        lib_path.open("rb") as src,
+        staged_library.open("wb") as dst,
+        gzip.GzipFile(
             filename="",
             mode="wb",
             fileobj=dst,
             compresslevel=6,
             mtime=0,
-        ) as gz:
-            shutil.copyfileobj(src, gz)
+        ) as gz,
+    ):
+        shutil.copyfileobj(src, gz)
 
     shutil.copyfile(binding_path, staged_binding)
 
@@ -301,6 +304,74 @@ def stage_release_pair(
     stage_artifacts(target, lib_path, binding_path, output_dir, sandbox)
 
 
+def verified_v8_env(target: str, cache: Path) -> dict[str, str]:
+    """Pin both native inputs before starting the local Code Mode build."""
+    version = resolved_v8_crate_version()
+    pins = parse_checksum_manifest(rusty_v8_checksum_manifest_path(version))
+    archive = staged_archive_name(target, SANDBOX_ARTIFACT_PROFILE)
+    binding = staged_binding_name(target, SANDBOX_ARTIFACT_PROFILE)
+    if archive not in pins or binding not in pins:
+        raise RustyV8ChecksumError(f"No pinned V8 pair for {target}")
+    if bool(os.getenv("RUSTY_V8_ARCHIVE")) != bool(
+        os.getenv("RUSTY_V8_SRC_BINDING_PATH")
+    ):
+        raise RustyV8ChecksumError("Supply both V8 inputs or neither")
+    for flag in ("V8_FROM_SOURCE", "RUSTY_V8_SKIP_DOWNLOAD"):
+        if os.getenv(flag, "").lower() in {"1", "true", "yes"}:
+            raise RustyV8ChecksumError(f"Unset {flag} for the verified helper build")
+
+    def verify(path: Path, name: str) -> None:
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != pins[name]:
+            raise RustyV8ChecksumError(
+                f"SHA-256 mismatch for {name}. Check the supplied file or remove the cached copy at {cache / version / name}"
+            )
+
+    def stage(name: str, variable: str) -> str:
+        dest = cache / version / name
+        source = os.getenv(variable)
+        if not source and dest.exists():
+            verify(dest, name)
+            return str(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+            path = Path(tmp.name)
+        try:
+            if source:
+                shutil.copyfile(source, path)
+            else:
+                if os.getenv("CARGO_NET_OFFLINE", "").lower() == "true":
+                    raise RustyV8ChecksumError(f"Missing offline V8 input: {name}")
+                url = f"https://github.com/openai/codex/releases/download/rusty-v8-v{version}/{name}"
+                subprocess.run(
+                    [
+                        "curl",
+                        "-q",
+                        "--proto",
+                        "=https",
+                        "-fsSL",
+                        "--max-time",
+                        "120",
+                        "--output",
+                        str(path),
+                        url,
+                    ],
+                    check=True,
+                )
+            verify(path, name)
+            path.replace(dest)
+        finally:
+            path.unlink(missing_ok=True)
+        return str(dest)
+
+    return {
+        "RUSTY_V8_ARCHIVE": stage(archive, "RUSTY_V8_ARCHIVE"),
+        "RUSTY_V8_ARCHIVE_SHA256": pins[archive],
+        "RUSTY_V8_SRC_BINDING_PATH": stage(binding, "RUSTY_V8_SRC_BINDING_PATH"),
+    }
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -332,6 +403,7 @@ def parse_args() -> argparse.Namespace:
     stage_upstream_release_pair_parser.add_argument("--output-dir", required=True)
     stage_upstream_release_pair_parser.add_argument("--sandbox", action="store_true")
 
+    subparsers.add_parser("build-local-host")
     subparsers.add_parser("resolved-v8-crate-version")
 
     check_module_bazel_parser = subparsers.add_parser("check-module-bazel")
@@ -375,6 +447,40 @@ def main() -> int:
             sandbox=args.sandbox,
         )
         return 0
+    if args.command == "build-local-host":
+        target = (
+            os.getenv("CARGO_BUILD_TARGET")
+            or subprocess.check_output(
+                ["rustc", "--print", "host-tuple"], text=True
+            ).strip()
+        )
+        try:
+            inputs = verified_v8_env(target, ROOT / ".cache" / "local-v8")
+        except (OSError, RustyV8ChecksumError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(str(exc)) from exc
+        return subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                "codex-code-mode-host",
+                "--bin",
+                "codex-code-mode-host",
+                "--config",
+                "profile.release.lto=false",
+                "--config",
+                "profile.release.debug=0",
+                "--config",
+                "profile.release.codegen-units=16",
+                "--config",
+                "profile.release.strip='debuginfo'",
+            ],
+            check=False,
+            cwd=ROOT / "codex-rs",
+            env={**os.environ, **inputs},
+        ).returncode
     if args.command == "resolved-v8-crate-version":
         print(resolved_v8_crate_version())
         return 0
