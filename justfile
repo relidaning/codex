@@ -21,6 +21,10 @@ codex *args:
 build-local:
     cargo build --locked --release -p codex-cli --bin codex --config "profile.release.strip='debuginfo'"
 
+# Build the optimized Code Mode helper separately for an existing local CLI.
+build-local-host:
+    cargo build --locked --release -p codex-code-mode-host --bin codex-code-mode-host --config "profile.release.lto=false" --config "profile.release.debug=0" --config "profile.release.codegen-units=16" --config "profile.release.strip='debuginfo'"
+
 # `codex exec`
 exec *args:
     cargo run --bin codex -- exec {args}

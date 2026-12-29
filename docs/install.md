@@ -64,6 +64,21 @@ The recipe builds only the `codex` binary from `codex-cli` and its dependencies.
 
 The release profile uses thin LTO and four codegen units. Optimization can take longer than a development build. This recipe strips debug information to reduce binary size, so backtraces may lack source locations. Use `cargo build` in `codex-rs` for routine debugging.
 
+#### Optimized Code Mode helper
+
+Code Mode executes JavaScript and dispatches tool calls in a separate process. Rebuilding the CLI alone leaves any existing debug helper in place. Build and check the helper from the same checkout as the CLI.
+
+```bash
+just build-local-host
+./codex-rs/target/release/codex-code-mode-host --help
+```
+
+This recipe keeps release optimization, disables cross-crate LTO, uses 16 codegen units and omits debug information for the helper build. These overrides leave the CLI build settings unchanged.
+
+If Cargo cannot fetch the V8 inputs, set `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` to absolute paths to the matching native archive and Rust bindings. Choose the sandboxed pair for your target from the [Codex V8 release](../third_party/v8/README.md) matching the `v8` version in `codex-rs/Cargo.lock`. Verify both downloads against the matching checksum file in `third_party/v8/` before rebuilding.
+
+For a standalone installation, back up the existing helper and place the release helper beside the `codex` executable that runs the app server. The next helper process will use the new build. If the server is shared, wait for active sessions to finish before restarting it.
+
 ## Tracing / verbose logging
 
 Codex is written in Rust, so it honors the `RUST_LOG` environment variable to configure its logging behavior.
